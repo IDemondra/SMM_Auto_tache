@@ -54,4 +54,4 @@ async def task_network(page, cfg: dict, task: dict, *, keep: bool):
                 await session.detach()
             if measure:
                 task["network_bytes"] = task.get("network_bytes", 0) + received
-                runtime.log.info("Données reçues pour la tâche · %.2f Mo", task["network_bytes"] / 1_000_000)
+                runtime.log.info("Données reçues · %.2f Mo", task["network_bytes"] / 1_000_000)
