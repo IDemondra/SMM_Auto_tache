@@ -157,7 +157,7 @@ AUTH_MESSAGES = {
     "closed": "⚠️ Fenêtre {label} fermée avant la confirmation de connexion. Relance 🔐 Authentification.",
     "invalid": "⚠️ Instagram ne confirme pas le compte {label}. Il apparaît maintenant déconnecté. "
                "Reconnecte-toi dans Chromium, puis ferme la fenêtre.",
-    "error": "⚠️ Impossible d’ouvrir la fenêtre {label} sur cet appareil. Dans le terminal du compagnon : "
+    "error": "⚠️ Connexion {label} non confirmée sur cet appareil. Dans le terminal du compagnon : "
              "python -m smm --login {domain}",
     "save_error": "⚠️ Impossible d’enregistrer {label} dans config.json. "
                   "Vérifie l’espace libre et les droits d’écriture du dossier, puis relance 🔐 Authentification.",
@@ -171,8 +171,28 @@ async def _run_auth(prof: dict, label: str, controller: int, created: bool = Fal
     try:
         outcome = await runtime._open_auth_window(prof, wait_for_close=True)
     except Exception as error:
-        runtime.log.warning("Connexion %s impossible (%s)", domain, type(error).__name__)
-        outcome = "error"
+        try:
+            verified = await automation.verified_instagram_username(
+                prof, cfg=runtime.CFG, base=runtime.BASE)
+        except Exception as verification_error:
+            runtime.log.warning("Connexion %s interrompue après fermeture (%s, vérification %s)",
+                                domain, type(error).__name__, type(verification_error).__name__)
+            outcome = "error"
+        else:
+            if verified:
+                prof["session_verified"] = True
+                try:
+                    if not created:
+                        automation._save_config(runtime.CFG, runtime.BASE)
+                except OSError as save_error:
+                    runtime.log.warning("Enregistrement du profil impossible (%s)", type(save_error).__name__)
+                    outcome = "save_error"
+                else:
+                    runtime.log.info("Session %s confirmée après fermeture du navigateur.", domain)
+                    outcome = "ok"
+            else:
+                runtime.log.warning("Connexion %s impossible (%s)", domain, type(error).__name__)
+                outcome = "error"
     if outcome not in AUTH_MESSAGES:
         outcome = "error"
     if outcome == "ok":
