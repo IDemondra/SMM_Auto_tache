@@ -378,11 +378,82 @@ def pick_account_label(messages, preferred: str = "") -> str:
     return labels[0] if len(labels) == 1 else ""
 
 
-async def test_navigation(client, entity, network: str, timeout: float = 20, interval: float = 2):
+def _rotation_labels() -> list:
+    """Comptes à essayer à tour de rôle : profils locaux du réseau courant.
+
+    Un SMM_ACCOUNT_USERNAME explicite épingle un seul compte (pas de rotation).
+    Seuls les profils configurés localement sont proposés : une tâche reçue
+    doit pouvoir être exécutée par le profil navigateur correspondant.
+    """
+    forced = os.getenv("SMM_ACCOUNT_USERNAME", "").strip().lstrip("@")
+    if forced:
+        return [forced]
+    domain = _network_domain()
+    if not domain:
+        return []
+    labels = []
+    for prof in automation.profiles_for_domain(domain, CFG):
+        label = next((str(prof.get(k) or "").strip().lstrip("@")
+                      for k in ("distributor_label", "label", "account", "username")
+                      if str(prof.get(k) or "").strip()), "")
+        if label and label.casefold() not in {item.casefold() for item in labels}:
+            labels.append(label)
+    return labels
+
+
+_ACCOUNT_LINE_RE = re.compile(r"✅\s*@?([\w.\-]+)|@?([\w.\-]+)\s*\(/remove_\d+\)")
+
+
+def _detected_distributor_accounts(messages, domain: str) -> list:
+    """Comptes déjà enregistrés chez le distributeur pour ce réseau.
+
+    Lus dans le menu Tasks (étape 1) : section du réseau, lignes
+    « ✅ pseudo (/remove_…) » — jamais devinés depuis la configuration locale.
+    """
+    headings = {label.casefold(): dom for dom, label in SMM_AUTH_NETWORKS.items()}
+    found, current = [], None
+    for msg in messages or []:
+        for raw in (getattr(msg, "text", "") or "").splitlines():
+            line = raw.strip()
+            heading = headings.get(line.rstrip(":").strip().casefold())
+            if heading:
+                current = heading
+                continue
+            if "choose social network" in line.casefold():
+                current = None
+                continue
+            if current == domain:
+                match = _ACCOUNT_LINE_RE.search(line)
+                if match:
+                    pseudo = (match.group(1) or match.group(2) or "").strip().lstrip("@")
+                    if pseudo and pseudo.casefold() not in {p.casefold() for p in found}:
+                        found.append(pseudo)
+    return found
+
+
+def _next_rotation_label(messages, excluded=()) -> str:
+    """Prochain compte à essayer : détecté chez le distributeur, configuré
+    localement (pour pouvoir exécuter), et pas encore essayé ce cycle."""
+    domain = _network_domain()
+    if not domain:
+        return ""
+    detected = _detected_distributor_accounts(messages, domain)
+    local = _rotation_labels()
+    excluded_cf = {str(x).strip().lstrip("@").casefold() for x in excluded}
+    candidates = [p for p in detected if p.casefold() not in excluded_cf]
+    if local:
+        local_cf = {label.casefold() for label in local}
+        candidates = [p for p in candidates if p.casefold() in local_cf]
+    return candidates[0] if candidates else ""
+
+
+async def test_navigation(client, entity, network: str, timeout: float = 20, interval: float = 2,
+                          exclude_labels=()):
     """Navigation complète : Tasks -> réseau -> choix du compte -> étape suivante."""
     step1 = await test_click(client, entity, timeout, interval)
     step2 = await send_and_wait(client, entity, network.title(), timeout, interval)
-    account = pick_account_label(step2, os.getenv("SMM_ACCOUNT_USERNAME", ""))
+    account = _next_rotation_label(step1, exclude_labels) or pick_account_label(
+        step2, os.getenv("SMM_ACCOUNT_USERNAME", ""))
     step3 = await send_and_wait(client, entity, account, timeout, interval) if account else []
     return step1, step2, step3
 
@@ -699,17 +770,20 @@ async def start_auth(domain: str, label: str, controller: int, account=None) -> 
     AUTH_TASK = asyncio.create_task(_run_auth(prof, label, controller))
 
 
-async def _request_next_task(timeout: float = 20):
+async def _request_next_task(timeout: float = 20, exclude_labels=()):
     """Demande la tâche suivante au distributeur : Tasks -> réseau -> compte."""
     entity = DISTRIBUTOR_ENTITY or DISTRIBUTOR_ID
     if CLIENT is None or entity is None:
         return [], [], []
-    return await test_navigation(CLIENT, entity, NETWORK, timeout=timeout, interval=1)
+    return await test_navigation(CLIENT, entity, NETWORK, timeout=timeout, interval=1,
+                                 exclude_labels=exclude_labels)
 
 
 async def _automation_loop(controller: int) -> None:
     """Boucle précise : exécute exactement RUN_TARGET tâches, puis met en pause."""
     global RUN_ACTIVE, PAUSED, AUTOMATION_TASK
+    labels = _rotation_labels()  # comptes locaux : borne le nombre de tours à vide
+    tried: list = []  # comptes détectés chez le distributeur déjà essayés ce cycle
     empty_rounds = 0
     reason = "Aucune nouvelle tâche reçue chez le distributeur."
     try:
@@ -720,22 +794,26 @@ async def _automation_loop(controller: int) -> None:
                 break
             before = RUN_DONE
             try:
-                _step1, step2, steps = await _request_next_task()
+                step1, step2, steps = await _request_next_task(exclude_labels=tuple(tried))
             except Exception as error:
                 log.warning("Demande de tâche suivante impossible (%s)", type(error).__name__)
-                step2, steps = [], []
-            chosen = pick_account_label(step2 or [], os.getenv("SMM_ACCOUNT_USERNAME", ""))
+                step1, step2, steps = [], [], []
+            chosen = _next_rotation_label(step1, tried) or pick_account_label(
+                step2 or [], os.getenv("SMM_ACCOUNT_USERNAME", ""))
             account_key = _account_key_for(_network_domain(), chosen or None)
             for step in steps or []:
                 if STOP_REQUESTED or (RUN_TARGET and RUN_DONE >= RUN_TARGET):
                     break
                 await on_message(step, account=account_key)
             if RUN_DONE > before:
-                empty_rounds = 0
+                empty_rounds = 0  # ce compte donne des tâches : on y reste
+                tried = []
             else:
                 empty_rounds += 1
-                if empty_rounds >= 2:
-                    break
+                if chosen and chosen.casefold() not in {t.casefold() for t in tried}:
+                    tried.append(chosen)  # tour suivant : le compte détecté suivant
+                if empty_rounds >= max(2, len(labels)):
+                    break  # passage complet : plus aucune tâche pour les comptes existants
     finally:
         RUN_ACTIVE = False
         AUTOMATION_TASK = None
