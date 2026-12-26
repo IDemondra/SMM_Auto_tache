@@ -1,0 +1,4 @@
+python-telegram-bot>=21.0
+# Playwright pour le Chromium de Termux.
+playwright-termux>=1.62.0
+telethon>=1.34

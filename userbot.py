@@ -1,0 +1,888 @@
+# -*- coding: utf-8 -*-
+"""
+Programme « compte personnel » (userbot) — Smm Kingdom Tasks.
+
+CHAQUE personne lance SA copie sur SON appareil, avec SA session Telegram
+locale. Ne jamais partager le fichier de session ni les codes de connexion.
+
+Mode par défaut : dry-run (lecture seule) — détecte les tâches du distributeur
+et les rapporte, sans rien exécuter ni valider.
+SMM_DRY_RUN=false : exécute via le moteur Playwright puis clique un éventuel
+bouton de validation dans le message du distributeur.
+
+Lancement : python -m smm   (connexion interactive la 1re fois, en local)
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import sqlite3
+import sys
+import time
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlparse
+
+from . import automation
+from .config import configure_console, load_config, load_env
+from .messages import (
+    SMM_ACTIONS,
+    SMM_AUTH_NETWORKS,
+    SMM_AUTH_PREFIX,
+    SMM_OFFLINE_PREFIX,
+    SMM_REPORT_PREFIX,
+    account_status_lines,
+    send_report,
+)
+
+BASE = Path(__file__).resolve().parent
+CONFIG_EXAMPLE = BASE / "config.example.json"
+DB_PATH = BASE / "smm_tasks.db"
+CFG: dict = {}
+log = logging.getLogger("smm")
+
+CLIENT = None
+DISTRIBUTOR_ID = None
+CONTROLLER_ID = None
+DEFAULT_CONTROLLER_ID = 9052862031  # Identifiant public du DemondraBot de cette installation.
+DEFAULT_DISTRIBUTOR_USERNAME = "SmmKingdomTasksBot"
+PENDING_PROOF: dict = {}  # (distributeur, message, URL) -> (capture, expiration)
+TASK_LOCK = asyncio.Lock()
+AUTH_TASK = None
+LAST_FINISHED = None
+LAST_TASK = None
+NETWORK = "instagram"
+DRY_RUN = True
+AUTO_NAVIGATE = False
+PAUSED = False
+RUN_TARGET = 0  # nombre de tâches demandé avec ▶ Commencer l'automatisation
+RUN_DONE = 0  # tâches prises en charge pendant la boucle en cours
+RUN_ACTIVE = False
+STOP_REQUESTED = False
+AUTOMATION_TASK = None
+DISTRIBUTOR_ENTITY = None
+SELECTED_ACCOUNT = None  # profil choisi chez le distributeur pour les tâches suivantes
+VALIDATE_WORDS = ("done", "check", "complete", "verify", "submit", "finish",
+                  "terminé", "valider", "fait")
+UPLOAD_WORDS = ("upload", "send", "screenshot", "capture", "envoyer", "upload screenshot",
+                "send screenshot", "envoyer une capture")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def db_init_seen() -> None:
+    with closing(sqlite3.connect(DB_PATH)) as db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY, url TEXT,"
+            " action TEXT, created_at TEXT)"
+        )
+        db.commit()
+
+
+def db_new_task(message_id: int, url: str, action: str, *, record: bool = True) -> bool:
+    """Vérifie le doublon ; ne réserve une tâche réelle qu'au moment de la lancer."""
+    legacy_key = f"{message_id}:{url}"
+    key = f"{'dry' if DRY_RUN else 'live'}:{DISTRIBUTOR_ID}:{legacy_key}"
+    with closing(sqlite3.connect(DB_PATH)) as db:
+        if not DRY_RUN and db.execute("SELECT 1 FROM seen WHERE key=?", (legacy_key,)).fetchone():
+            return False  # L'ancienne base ne permet pas de savoir si le clic a déjà eu lieu.
+        if not record:
+            return db.execute("SELECT 1 FROM seen WHERE key=?", (key,)).fetchone() is None
+        cur = db.execute(
+            "INSERT OR IGNORE INTO seen VALUES (?,?,?,?)",
+            (key, url, action, _now()),
+        )
+        db.commit()
+        return cur.rowcount == 1
+
+
+def _flatten_buttons(msg) -> list:
+    out = []
+    for item in getattr(msg, "buttons", None) or []:
+        if isinstance(item, (list, tuple)):
+            out.extend(item)
+        else:
+            out.append(item)
+    return out
+
+
+def extract_task_urls(msg) -> list:
+    text = getattr(msg, "text", None) or getattr(msg, "caption", None) or ""
+    urls: list = []
+    for e in getattr(msg, "entities", None) or []:
+        u = getattr(e, "url", None)
+        if u:
+            urls.append(u)
+    for b in _flatten_buttons(msg):
+        u = getattr(b, "url", None)
+        if u:
+            urls.append(u)
+    urls += automation.URL_RE.findall(text)
+    seen: list = []
+    for u in urls:
+        u = automation._clean_url(u)
+        if automation.login_profile_for(u, CFG) and u not in seen:
+            seen.append(u)
+    return seen
+
+
+def guess_action(text: str, url: str) -> str:
+    low = automation.URL_RE.sub("", text or "").lower()
+    if re.search(r"\b(follow|suivre)\b", low):
+        return "follow"
+    if re.search(r"\b(like|j['’]aime)\b", low):
+        return "like"
+    if re.search(r"\b(visit|visite|visiter)\b", low):
+        return "visit"
+    path = urlparse(url).path.strip("/")
+    if automation._matches_domain(automation.web_host(url, secure=True), "instagram.com") and path and "/" not in path:
+        return "follow"  # profil instagram.com/<compte>
+    return "visit"
+
+
+def parse_reward(text: str) -> str:
+    m = re.search(r"([\d.,]+\s*cashcoins?)", text or "", re.I)
+    return m.group(1) if m else ""
+
+
+async def report_owner(text: str, photo: str | None = None) -> None:
+    """Rapport via le bot choisi pour SMM ou résumé dans le terminal."""
+    token, chat_id = CFG.get("_report_token"), CFG.get("_report_chat_id")
+    if not token or not chat_id:
+        log.info("[rapport console] %s", text.splitlines()[0] if text else "")
+        return
+    from telegram import Bot
+
+    try:
+        async with Bot(token) as b:
+            await send_report(b, chat_id, {"screenshot": photo}, text)
+    except Exception as e:
+        log.warning("Rapport Telegram indisponible (%s)", type(e).__name__)
+
+
+def _button_index(msg, allowed) -> int | None:
+    matches = []
+    for i, btn in enumerate(_flatten_buttons(msg)):
+        label = re.sub(r"^\W+|\W+$", "", (getattr(btn, "text", "") or "").lower())
+        if label in allowed and not getattr(btn, "url", None):
+            matches.append(i)
+    return matches[0] if len(matches) == 1 else None
+
+
+async def _send_proof(msg) -> None:
+    if DRY_RUN or CLIENT is None:
+        return
+    reply = getattr(msg, "reply_to_msg_id", None)
+    keys = [key for key in PENDING_PROOF if key[0] == DISTRIBUTOR_ID and
+            (reply is None or key[1] == reply)]
+    if len(keys) != 1 or (reply is None and keys[0] != LAST_TASK) or msg.id <= keys[0][1]:
+        await report_owner("⚠️ Preuve non envoyée : impossible d’identifier un seul Follow récent.")
+        return
+    key = keys[0]
+    shot, expires = PENDING_PROOF.pop(key)  # une seule prise en charge, même si deux demandes arrivent
+    try:
+        index = _button_index(msg, UPLOAD_WORDS)
+        if index is not None:
+            await msg.click(index)
+        await CLIENT.send_file(DISTRIBUTOR_ID, shot)
+    except Exception as error:
+        PENDING_PROOF[key] = shot, expires
+        log.warning("Preuve non transmise (%s)", type(error).__name__)
+        await report_owner(f"⚠️ Échec de l’envoi de la capture au distributeur.\n{key[2]}")
+        return
+    await report_owner(f"📸 Capture envoyée au distributeur pour validation.\n{key[2]}")
+
+
+async def execute_task(task: dict) -> None:
+    await automation.execute_task(task, cfg=CFG, base=BASE, screenshots=BASE / "screenshots")
+
+
+async def execute_and_validate(msg, url: str, action: str, single: bool, account=None) -> None:
+    if DRY_RUN:
+        raise RuntimeError("Exécution bloquée en lecture seule.")
+    task = automation.make_task(url, action if action in ("like", "follow") else "",
+                                cfg=CFG, account=account)
+    try:
+        await asyncio.wait_for(
+            execute_task(task), timeout=float(CFG.get("task_timeout_seconds", 180)),
+        )
+    except Exception as error:
+        log.error("Échec SMM (%s)", type(error).__name__)
+        await report_owner(f"❌ [SMM] Échec : {automation.action_label(task)}\n{url}\n{automation.failure_reason(error)}",
+                           photo=task.get("screenshot"))
+        return
+    shot = task.get("screenshot")
+    if task.get("requested"):
+        await report_owner(f"⏳ [SMM] Demande envoyée, en attente d’accord.\n{url}\n"
+                           "Aucune validation transmise au distributeur.", photo=shot)
+        return
+    if not single:
+        validation = "Plusieurs liens : validation manuelle nécessaire."
+    elif action == "follow" and not shot:
+        validation = "Capture manquante : validation suspendue."
+    else:
+        if action == "follow":
+            PENDING_PROOF[DISTRIBUTOR_ID, msg.id, url] = (shot, time.monotonic() + 600)
+        validation = "Aucun bouton de validation identifié."
+        index = _button_index(msg, VALIDATE_WORDS)
+        if index is not None:
+            try:
+                await msg.click(index)
+                validation = "Validation demandée au distributeur."
+            except Exception as error:
+                log.warning("Validation SMM impossible (%s)", type(error).__name__)
+                validation = "Validation non confirmée : vérifie la conversation."
+    await report_owner(f"✅ [SMM] {action} effectué\n{url}\n{validation}", photo=shot)
+
+
+def _count_executed_task() -> None:
+    """Comptabilise une tâche de la boucle ; l'objectif atteint met en pause."""
+    global RUN_DONE, PAUSED
+    if not RUN_ACTIVE:
+        return
+    RUN_DONE += 1
+    if RUN_TARGET and RUN_DONE >= RUN_TARGET:
+        PAUSED = True
+
+
+def _network_domain() -> str | None:
+    return next((d for d in SMM_AUTH_NETWORKS if d.split(".")[0] == NETWORK.lower()), None)
+
+
+def _domain_for_url(url: str) -> str | None:
+    host = automation.web_host(url, secure=True)
+    return next((d for d in SMM_AUTH_NETWORKS if automation._matches_domain(host, d)), None)
+
+
+def _account_key_for(domain: str | None, candidate: str | None = None) -> str | None:
+    """Profil à utiliser : candidat du distributeur, dernier choix, sinon premier profil."""
+    if not domain:
+        return None
+    profs = automation.profiles_for_domain(domain, CFG)
+    if not profs:
+        return domain
+    if candidate:
+        wanted = str(candidate).strip().lstrip("@").casefold()
+        for prof in profs:
+            labels = {str(prof.get(k) or "").strip().lstrip("@").casefold()
+                      for k in ("distributor_label", "label", "account", "username")}
+            if wanted in labels:
+                return automation.profile_key(prof)
+    if SELECTED_ACCOUNT and SELECTED_ACCOUNT.split(":")[0].casefold() == domain.casefold():
+        return SELECTED_ACCOUNT
+    return automation.profile_key(profs[0])
+
+
+async def on_message(msg, account=None) -> None:
+    global LAST_FINISHED, LAST_TASK, SELECTED_ACCOUNT
+    if PAUSED or getattr(msg, "out", False):
+        return  # nos propres envois (navigation) : pas une tâche
+    text = getattr(msg, "text", None) or getattr(msg, "caption", None) or ""
+    urls = extract_task_urls(msg)
+    if DRY_RUN:
+        for url in urls:
+            action = guess_action(text, url)
+            if db_new_task(msg.id, url, action):
+                await report_owner(
+                    f"🧪 [SMM dry-run] Tâche détectée (rien exécuté)\n{parse_reward(text)} {url}\n"
+                    f"Action devinée : {action}")
+        return
+    for key, (_, expires) in list(PENDING_PROOF.items()):
+        if time.monotonic() >= expires:
+            del PENDING_PROOF[key]
+    if not urls and re.search(r"\b(screenshot|capture|proof|preuve)\b", text, re.I):
+        request = re.search(r"\b(send|upload|provide|attach|submit|envoie|envoyez|envoyer|joindre|fournir)\b",
+                            text, re.I)
+        negative = re.search(r"\b(no|not|never|pas|aucune|inutile|accepted|acceptée)\b", text, re.I)
+        if not negative and (request or _button_index(msg, UPLOAD_WORDS) is not None):
+            await _send_proof(msg)
+        return
+    if not urls and AUTO_NAVIGATE and "choose social network" in text.lower() and CLIENT is not None:
+        await CLIENT.send_message(DISTRIBUTOR_ID, NETWORK.title())
+        log.info("Navigation auto : réseau %s choisi", NETWORK)
+        return
+    if not urls and AUTO_NAVIGATE and CLIENT is not None and re.search(
+            r"(choose|select|choisi|sélection).*(account|compte)", text, re.I):
+        account = pick_account_label([msg], os.getenv("SMM_ACCOUNT_USERNAME", ""))
+        if account:
+            SELECTED_ACCOUNT = _account_key_for(_network_domain(), account)
+            await CLIENT.send_message(DISTRIBUTOR_ID, account)
+            log.info("Navigation auto : compte choisi")
+            return
+    if urls:
+        # Telethon traite les messages en parallèle ; seules les tâches utilisent le navigateur.
+        if LAST_TASK is None or msg.id > LAST_TASK[1]:
+            LAST_TASK = (DISTRIBUTOR_ID, msg.id, urls[-1])
+        async with TASK_LOCK:
+            for url in urls:
+                if RUN_ACTIVE and RUN_TARGET and RUN_DONE >= RUN_TARGET:
+                    return  # objectif atteint : ne pas lancer une tâche de trop
+                action = guess_action(text, url)
+                if not db_new_task(msg.id, url, action, record=False):
+                    continue
+                await automation.wait_between_tasks(LAST_FINISHED, CFG)
+                if PAUSED:
+                    return
+                if db_new_task(msg.id, url, action):
+                    await execute_and_validate(
+                        msg, url, action, single=len(urls) == 1,
+                        account=account or _account_key_for(_domain_for_url(url)))
+                    _count_executed_task()
+                    LAST_FINISHED = time.monotonic()
+
+
+async def send_and_wait(client, entity, text: str, timeout: float = 20, interval: float = 2) -> list:
+    """Envoie un texte (= clic sur un bouton de réponse) et attend la réponse."""
+    if DRY_RUN:
+        raise RuntimeError("Envoi bloqué en lecture seule.")
+    msgs = await client.get_messages(entity, limit=1)
+    before = msgs[0].id if msgs else 0
+    await client.send_message(entity, text)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        msgs = await client.get_messages(entity, limit=5)
+        new = [m for m in msgs if getattr(m, "id", 0) > before and not getattr(m, "out", False)]
+        if new:
+            return list(reversed(new))
+        await asyncio.sleep(interval)
+    return []
+
+
+async def test_click(client, entity, timeout: float = 20, interval: float = 2) -> list:
+    """Test réel du clic SMM : envoyer « 📝Tasks📝 » (= toucher le bouton du bas)."""
+    return await send_and_wait(client, entity, "📝Tasks📝", timeout, interval)
+
+
+def pick_account_label(messages, preferred: str = "") -> str:
+    """Libellé du bouton-compte à envoyer (clavier de réponse du distributeur),
+    en excluant Back / Transfer VIP. Vide si aucun candidat."""
+    labels = []
+    for m in messages or []:
+        for b in _flatten_buttons(m):
+            label = (getattr(b, "text", "") or "").strip()
+            if label and not getattr(b, "url", None) and not re.search(r"back|transfer|vip|retour", label, re.I):
+                labels.append(label)
+    if preferred:
+        return next((label for label in labels if label.lower() == preferred.strip().lower()), "")
+    return labels[0] if len(labels) == 1 else ""
+
+
+async def test_navigation(client, entity, network: str, timeout: float = 20, interval: float = 2):
+    """Navigation complète : Tasks -> réseau -> choix du compte -> étape suivante."""
+    step1 = await test_click(client, entity, timeout, interval)
+    step2 = await send_and_wait(client, entity, network.title(), timeout, interval)
+    account = pick_account_label(step2, os.getenv("SMM_ACCOUNT_USERNAME", ""))
+    step3 = await send_and_wait(client, entity, account, timeout, interval) if account else []
+    return step1, step2, step3
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name, "").strip().lower()
+    if value in ("1", "true", "yes", "oui"):
+        return True
+    if value in ("0", "false", "no", "non"):
+        return False
+    return default
+
+
+def _distributor_target():
+    """ID numérique (ex. ouvert via web.telegram.org/a/#1076933748) ou @username."""
+    raw = (os.getenv("SMM_BOT_ID", "") or "").strip()
+    if raw:
+        try:
+            return int(raw)
+        except ValueError:
+            return raw.lstrip("@")
+    return os.getenv("SMM_BOT_USERNAME", "").strip().lstrip("@") or DEFAULT_DISTRIBUTOR_USERNAME
+
+
+async def resolve_distributor(client, target, *, hint: str = ""):
+    """Résout le distributeur : direct si possible, sinon via les dialogues
+    existants (un ID numérique seul n'a pas l'access hash requis)."""
+    direct_error = None
+    try:
+        return await client.get_entity(target)
+    except Exception as error:
+        direct_error = error
+    dialogs = await client.get_dialogs(limit=300)
+    for d in dialogs:
+        ent = d.entity
+        if isinstance(target, int) and getattr(ent, "id", None) == target:
+            return ent
+        if isinstance(target, str) and (getattr(ent, "username", "") or "").lower() == target.lower():
+            return ent
+    label = f"ID {target}" if isinstance(target, int) else f"@{target}"
+    if not hint:
+        hint = ("Ouvre sa conversation dans Telegram puis relance, ou retire SMM_BOT_ID de smm/.env "
+                f"pour utiliser @{DEFAULT_DISTRIBUTOR_USERNAME}." if isinstance(target, int) else
+                "Vérifie le nom du bot sur Telegram et le réglage SMM_BOT_USERNAME, puis relance.")
+    raise RuntimeError(f"Distributeur {label} introuvable ({direct_error}). {hint}")
+
+
+async def resolve_controller(client, distributor_id: int):
+    supplied_id = os.getenv("DEMONDRA_BOT_ID", "").strip()
+    username = os.getenv("DEMONDRA_BOT_USERNAME", "").strip().lstrip("@")
+    try:
+        expected_id = int(supplied_id) if supplied_id else None
+    except ValueError:
+        raise RuntimeError("DEMONDRA_BOT_ID doit être un identifiant numérique.") from None
+    if expected_id is not None and expected_id <= 0:
+        raise RuntimeError("DEMONDRA_BOT_ID doit être un identifiant positif.")
+    if not username and expected_id is None:
+        username, expected_id = "DemondraBot", DEFAULT_CONTROLLER_ID
+    peer = await resolve_distributor(
+        client, username or expected_id,
+        hint="Ouvre la conversation avec @DemondraBot dans Telegram puis relance, ou vérifie "
+             "DEMONDRA_BOT_ID/DEMONDRA_BOT_USERNAME dans smm/.env.")
+    if (not getattr(peer, "bot", False) or peer.id == distributor_id or
+            (expected_id is not None and peer.id != expected_id)):
+        raise RuntimeError("Le bot de commande ne correspond pas à l’identifiant attendu.")
+    return peer
+
+
+async def _send_controller_notice(client, controller: int, text: str) -> None:
+    """Enveloppe les réponses pour que DemondraBot les affiche comme ses messages."""
+    await client.send_message(controller, SMM_REPORT_PREFIX + text)
+
+
+async def _report_distributor_missing(client, target: str | int) -> None:
+    """Fait relayer par DemondraBot le résultat de la recherche du distributeur."""
+    if isinstance(target, int):
+        message = ("❌ Je n’ai pas retrouvé le bot de tâches SMM avec l’identifiant configuré.\n"
+                   "Ouvre sa conversation sur ce compte Telegram, puis relance le compagnon.")
+    else:
+        label = "le bot de tâches SMM configuré"
+        if target.casefold() == DEFAULT_DISTRIBUTOR_USERNAME.casefold():
+            label = f"@{DEFAULT_DISTRIBUTOR_USERNAME}"
+        message = (f"❌ Je n’ai pas trouvé {label} sur Telegram.\n"
+                   "Vérifie son nom d’utilisateur, puis relance le compagnon.")
+    try:
+        controller = await resolve_controller(client, -1)
+        await _send_controller_notice(client, controller.id, message)
+    except Exception as error:
+        log.warning("Signalement du distributeur introuvable impossible (%s)", type(error).__name__)
+
+
+def load_settings(base: Path, *, legacy: bool = False) -> dict:
+    load_env(base)
+    cfg = load_config(base, fallback=None if legacy else CONFIG_EXAMPLE)
+    token = os.getenv("SMM_REPORT_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("SMM_REPORT_CHAT_ID", "").strip()
+    if legacy:
+        token = token or os.getenv("BOT_TOKEN", "")
+        chat_id = chat_id or os.getenv("OWNER_ID", "")
+    try:
+        cfg["_report_chat_id"] = int(chat_id or 0)
+    except ValueError:
+        raise SystemExit("SMM_REPORT_CHAT_ID doit être un identifiant numérique.") from None
+    cfg["_report_token"] = token
+    return cfg
+
+
+async def main(base: Path | None = None, *, legacy: bool = False) -> None:
+    global BASE, DB_PATH, CFG, CLIENT, CONTROLLER_ID, NETWORK, DRY_RUN, AUTO_NAVIGATE
+    BASE = base if base is not None else CONFIG_EXAMPLE.parent
+    CONTROLLER_ID = None
+    DB_PATH = BASE / "smm_tasks.db"
+    configure_console()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    CFG = load_settings(BASE, legacy=legacy)
+    if "--login" in sys.argv:
+        arg = sys.argv.index("--login") + 1
+        if arg >= len(sys.argv):
+            raise SystemExit("Usage : python -m smm --login <domaine>")
+        await automation.manual_login(sys.argv[arg], cfg=CFG, base=BASE)
+        return
+    api_id = os.getenv("TELEGRAM_API_ID", "")
+    api_hash = os.getenv("TELEGRAM_API_HASH", "")
+    target = _distributor_target()
+    if not api_id or not api_hash:
+        raise SystemExit(
+            "TELEGRAM_API_ID/API_HASH manquants dans le .env du compagnon : crée une application sur "
+            "https://my.telegram.org (localement, pour TON compte) puis remplis .env")
+    NETWORK = os.getenv("SMM_NETWORK", "instagram").lower()
+    DRY_RUN = _env_bool("SMM_DRY_RUN", True)
+    AUTO_NAVIGATE = not DRY_RUN and _env_bool("SMM_AUTO_NAVIGATE", False)
+    if DRY_RUN and ("--test-nav" in sys.argv or "--test-click" in sys.argv):
+        raise SystemExit("Ces options utilisent Telegram en direct. Le compagnon est en mode test.")
+    db_init_seen()
+    try:
+        from telethon import TelegramClient
+    except ImportError as e:
+        raise SystemExit("Telethon introuvable : pip install telethon") from e
+    CLIENT = TelegramClient(str(BASE / "smm_session"), int(api_id), api_hash)
+    print("📱 Connexion à TON compte Telegram : entre ton numéro international,")
+    print("   puis saisis dans ce terminal le code reçu dans ton application Telegram.")
+    print("   Une session existante sera réutilisée. N’envoie jamais ton code à un bot.")
+    print("   La session sera sauvegardée localement (smm_session) et révocable dans Telegram.")
+    try:
+        await CLIENT.start()  # Téléphone, code et éventuel mot de passe saisis localement.
+        try:
+            entity = await resolve_distributor(CLIENT, target)
+        except RuntimeError as error:
+            await _report_distributor_missing(CLIENT, target)
+            raise SystemExit(f"❌ {error}") from None
+        if not getattr(entity, "bot", False):
+            raise SystemExit("L'identifiant configuré ne correspond pas à un bot Telegram.")
+        await listen(entity)
+    finally:
+        if CONTROLLER_ID:
+            try:
+                await CLIENT.send_message(
+                    CONTROLLER_ID, SMM_OFFLINE_PREFIX + ". Session conservée sur cet appareil.")
+            except Exception:
+                pass  # déjà déconnecté (bouton Arrêter) : le signal est déjà parti
+        await CLIENT.disconnect()
+
+
+async def _wait_for_session(page, prof: dict, timeout: float, interval: float = 2.0) -> str:
+    """Attend la connexion manuelle dans la fenêtre locale : 'ok', 'closed' ou 'timeout'."""
+    deadline = time.monotonic() + timeout
+    while True:
+        if await automation._session_cookie_names(page, prof):
+            return "ok"
+        if getattr(page, "is_closed", lambda: False)():
+            return "closed"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "timeout"
+        await asyncio.sleep(min(interval, remaining))
+
+
+async def _open_auth_window(prof: dict) -> str:
+    """Ouvre une fenêtre visible sur l'appareil de l'utilisateur et attend sa connexion."""
+    exe = automation._chromium_path(CFG)
+    if "com.termux" in exe:
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
+    from playwright.async_api import async_playwright
+
+    data_dir = prof.get("user_data_dir") or f"sessions/{prof['domain'].split('.')[0]}"
+    async with async_playwright() as pw:
+        ctx = await automation._browser_type(pw, CFG).launch_persistent_context(
+            str(BASE / data_dir), **automation._launch_kw(CFG, headless=False), **automation._context_kw(CFG)
+        )
+        try:
+            page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+            await page.goto(prof.get("url") or f"https://{prof['domain']}",
+                            wait_until="domcontentloaded", timeout=60000)
+            return await _wait_for_session(page, prof, float(CFG.get("auth_timeout_seconds", 300)))
+        finally:
+            try:
+                await ctx.close()  # enregistre les cookies de session dans le profil local
+            except Exception:
+                pass
+
+
+def connected_accounts() -> list[str]:
+    """Clés des profils locaux avec session (cookies jamais lus), multi-comptes inclus."""
+    return [automation.profile_key(prof) for prof in CFG.get("logins", [])
+            if automation.profile_session_cookie_names(prof, BASE)]
+
+
+def connected_networks() -> list[str]:
+    """Réseaux dont au moins un profil local contient une session."""
+    connected = set(connected_accounts())
+    return [domain for domain in SMM_AUTH_NETWORKS
+            if domain in connected or any(k.startswith(domain + ":") for k in connected)]
+
+
+def all_accounts_connected() -> bool:
+    """True si chaque profil configuré (tous réseaux) a une session."""
+    connected = set(connected_accounts())
+    for domain in SMM_AUTH_NETWORKS:
+        profs = automation.profiles_for_domain(domain, CFG)
+        if not profs or any(automation.profile_key(p) not in connected for p in profs):
+            return False
+    return True
+
+
+def networks_state(domains=None) -> str:
+    """État des authentifications par compte : Telegram puis chaque profil configuré."""
+    connected = set(connected_accounts() if domains is None else domains)
+    rows = []
+    for domain, label in SMM_AUTH_NETWORKS.items():
+        profs = automation.profiles_for_domain(domain, CFG)
+        if not profs:
+            rows.append((label, domain in connected))
+        else:
+            rows.extend((automation.profile_display(prof, label),
+                         automation.profile_key(prof) in connected) for prof in profs)
+    return "\n".join(account_status_lines(rows))
+
+
+AUTH_MESSAGES = {
+    "ok": "✅ {label} connecté sur cet appareil. Session enregistrée localement.",
+    "timeout": "⌛ Connexion {label} non terminée dans le délai. Relance 🔐 Authentification "
+               "ou utilise : python -m smm --login {domain}",
+    "closed": "⚠️ Fenêtre {label} fermée avant la confirmation de connexion. Relance 🔐 Authentification.",
+    "error": "⚠️ Impossible d’ouvrir la fenêtre {label} sur cet appareil. Dans le terminal du compagnon : "
+             "python -m smm --login {domain}",
+}
+
+
+async def _run_auth(prof: dict, label: str, controller: int) -> None:
+    domain = prof["domain"]
+    key = automation.profile_key(prof)
+    try:
+        outcome = await _open_auth_window(prof)
+    except Exception as error:
+        log.warning("Connexion %s impossible (%s)", domain, type(error).__name__)
+        outcome = "error"
+    if outcome not in AUTH_MESSAGES:
+        outcome = "error"
+    message = AUTH_MESSAGES[outcome].format(label=label, domain=key)
+    if outcome == "ok":
+        connected = connected_accounts()
+        if key not in connected:
+            connected.append(key)
+        message += "\n" + networks_state(connected)
+    try:
+        await _send_controller_notice(CLIENT, controller, message)
+    except Exception as error:
+        log.warning("Réponse d’authentification non envoyée (%s)", type(error).__name__)
+
+
+async def start_auth(domain: str, label: str, controller: int, account=None) -> None:
+    """Connexion manuelle sur CET appareil, déclenchée uniquement par le bot vérifié."""
+    global AUTH_TASK
+    prof = automation.find_login_profile(domain, CFG, account=account)
+    if not prof:
+        await _send_controller_notice(
+            CLIENT, controller, f"❌ Profil {label} introuvable dans la config de cet appareil.")
+        return
+    connected = connected_accounts()
+    key = automation.profile_key(prof)
+    if key in connected:
+        # Même logique que côté admin : déjà connecté, pas de fenêtre inutile.
+        await _send_controller_notice(
+            CLIENT, controller,
+            f"✅ {label} est déjà connecté sur cet appareil.\n"
+            f"Aucune connexion nécessaire. Pour changer de compte, lance dans le terminal du compagnon : "
+            f"python -m smm --login {key}\n" + networks_state(connected))
+        return
+    if AUTH_TASK is not None and not AUTH_TASK.done():
+        await _send_controller_notice(
+            CLIENT, controller, "⏳ Une connexion est déjà en cours sur cet appareil. Termine-la d’abord.")
+        return
+    if TASK_LOCK.locked():
+        await _send_controller_notice(
+            CLIENT, controller,
+            "⏳ Une tâche SMM est en cours. Relance 🔐 Authentification dès qu’elle est terminée.")
+        return
+    await _send_controller_notice(
+        CLIENT, controller,
+        f"🌐 Ouverture de la fenêtre {label} sur ton appareil…\n"
+        "Connecte-toi dans la fenêtre. Ne saisis jamais ton mot de passe dans Telegram.")
+    AUTH_TASK = asyncio.create_task(_run_auth(prof, label, controller))
+
+
+async def _request_next_task(timeout: float = 20):
+    """Demande la tâche suivante au distributeur : Tasks -> réseau -> compte."""
+    entity = DISTRIBUTOR_ENTITY or DISTRIBUTOR_ID
+    if CLIENT is None or entity is None:
+        return [], [], []
+    return await test_navigation(CLIENT, entity, NETWORK, timeout=timeout, interval=1)
+
+
+async def _automation_loop(controller: int) -> None:
+    """Boucle précise : exécute exactement RUN_TARGET tâches, puis met en pause."""
+    global RUN_ACTIVE, PAUSED, AUTOMATION_TASK
+    empty_rounds = 0
+    reason = "Aucune nouvelle tâche reçue chez le distributeur."
+    try:
+        while RUN_ACTIVE and not STOP_REQUESTED and RUN_DONE < RUN_TARGET:
+            while PAUSED and RUN_ACTIVE and not STOP_REQUESTED:
+                await asyncio.sleep(0.5)
+            if STOP_REQUESTED or not RUN_ACTIVE:
+                break
+            before = RUN_DONE
+            try:
+                _step1, step2, steps = await _request_next_task()
+            except Exception as error:
+                log.warning("Demande de tâche suivante impossible (%s)", type(error).__name__)
+                step2, steps = [], []
+            chosen = pick_account_label(step2 or [], os.getenv("SMM_ACCOUNT_USERNAME", ""))
+            account_key = _account_key_for(_network_domain(), chosen or None)
+            for step in steps or []:
+                if STOP_REQUESTED or (RUN_TARGET and RUN_DONE >= RUN_TARGET):
+                    break
+                await on_message(step, account=account_key)
+            if RUN_DONE > before:
+                empty_rounds = 0
+            else:
+                empty_rounds += 1
+                if empty_rounds >= 2:
+                    break
+    finally:
+        RUN_ACTIVE = False
+        AUTOMATION_TASK = None
+        if RUN_TARGET and RUN_DONE >= RUN_TARGET:
+            PAUSED = True
+            reason = "Objectif atteint."
+        elif STOP_REQUESTED:
+            reason = "Arrêt demandé."
+        final = f"🏁 Automatisation terminée : {RUN_DONE}/{RUN_TARGET} tâche(s) effectuée(s).\n{reason}"
+        if CLIENT is not None:
+            try:
+                await _send_controller_notice(CLIENT, controller, final)
+            except Exception as error:
+                log.warning("Bilan d'automatisation non envoyé (%s)", type(error).__name__)
+
+
+async def control(text: str, controller: int) -> None:
+    global PAUSED, RUN_TARGET, RUN_DONE, RUN_ACTIVE, STOP_REQUESTED, AUTOMATION_TASK
+    text = (text or "").strip()
+    if text.startswith(SMM_AUTH_PREFIX):
+        raw_label = text[len(SMM_AUTH_PREFIX):].strip()
+        match = re.fullmatch(r"(.+?)(?:\s+@([\w.\-]+))?", raw_label)
+        base = match.group(1).strip() if match else raw_label
+        account = match.group(2) if match else None
+        domain = next((d for d, name in SMM_AUTH_NETWORKS.items()
+                       if name.casefold() == base.casefold()), None)
+        if domain:
+            display = f"{SMM_AUTH_NETWORKS[domain]} @{account}" if account else base
+            await start_auth(domain, display, controller, account=account)
+        return
+    start_prefix = "DemondraBot · " + SMM_ACTIONS["start"] + " : "
+    if text.startswith(start_prefix):
+        raw = text[len(start_prefix):].strip()
+        if not raw.isdigit() or not 1 <= int(raw) <= 100:
+            await _send_controller_notice(
+                CLIENT, controller, "Entre un nombre entre 1 et 100 tâches, par exemple : "
+                f"DemondraBot · {SMM_ACTIONS['start']} : 3")
+            return
+        count = int(raw)
+        if DRY_RUN:
+            await _send_controller_notice(
+                CLIENT, controller,
+                "🧪 Le compagnon SMM est en mode test. Aucune tâche n’a démarré.\n"
+                "Pour lancer des tâches, active le mode réel sur l’appareil où tourne le compagnon, "
+                "puis relance-le.")
+            return
+        elif AUTOMATION_TASK is not None and not AUTOMATION_TASK.done():
+            reply = f"⏳ Automatisation déjà en cours : {RUN_DONE}/{RUN_TARGET} tâche(s)."
+        elif TASK_LOCK.locked():
+            reply = "⏳ Une tâche est en cours. Relance ▶ Commencer l'automatisation dès qu'elle est terminée."
+        else:
+            RUN_TARGET, RUN_DONE = count, 0
+            RUN_ACTIVE = True
+            STOP_REQUESTED = False
+            PAUSED = False
+            AUTOMATION_TASK = asyncio.create_task(_automation_loop(controller))
+            reply = f"▶ Automatisation commencée : objectif {count} tâche(s). Elle s'arrêtera seule à la fin."
+        await _send_controller_notice(CLIENT, controller, reply)
+        return
+    if text == "DemondraBot · " + SMM_ACTIONS["start"]:
+        await _send_controller_notice(
+            CLIENT, controller, "Indique le nombre de tâches, par exemple : "
+            f"DemondraBot · {SMM_ACTIONS['start']} : 3")
+        return
+    action = next((key for key, label in SMM_ACTIONS.items()
+                   if text == "DemondraBot · " + label), None)
+    if not action:
+        return
+    if action in ("pause", "resume", "disconnect"):
+        PAUSED = action != "resume"
+    if action in ("stop", "disconnect"):
+        STOP_REQUESTED = True
+    mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
+    state = "En pause" if PAUSED else "Écoute active"
+    if action == "status":
+        connected = connected_accounts()
+        reply = networks_state(connected) + f"\n{state} · {mode}"
+        if RUN_TARGET:
+            etat = "en cours" if RUN_ACTIVE else "terminée" if RUN_DONE >= RUN_TARGET else "arrêtée"
+            reply += f"\nAutomatisation : {etat} {RUN_DONE}/{RUN_TARGET}"
+        if all_accounts_connected():
+            reply += "\nTous tes réseaux sont connectés sur cet appareil."
+        else:
+            reply += "\nPour (re)connecter un réseau : 🔐 Authentification ci-dessous."
+    else:
+        reply = f"📱 Telegram connecté · {state}\n{NETWORK.title()} · {mode}"
+    if action == "stats":
+        prefix = f"{'dry' if DRY_RUN else 'live'}:{DISTRIBUTOR_ID}:%"
+        with closing(sqlite3.connect(DB_PATH)) as db:
+            counts = dict(db.execute("SELECT action, COUNT(*) FROM seen WHERE key LIKE ? GROUP BY action",
+                                     (prefix,)))
+        reply += (f"\nLiens enregistrés : {sum(counts.values())}\n"
+                  f"Like : {counts.get('like', 0)} · Follow : {counts.get('follow', 0)} · "
+                  f"Visite : {counts.get('visit', 0)}")
+    elif action == "settings":
+        reply += f"\nNavigation automatique : {'oui' if AUTO_NAVIGATE else 'non'}\nRéglages dans le fichier .env local."
+    elif action == "stop":
+        reply += f"\nArrêt demandé : {RUN_DONE}/{RUN_TARGET} tâche(s). La tâche en cours peut se terminer."
+    elif action == "pause":
+        reply += "\nLes nouveaux messages sont ignorés. Une action déjà lancée peut se terminer."
+    elif action == "disconnect":
+        reply = "🔌 Compagnon arrêté. Session Telegram conservée sur cet appareil."
+    await _send_controller_notice(CLIENT, controller, reply)
+    if action == "disconnect":
+        await CLIENT.disconnect()
+
+
+async def listen(entity) -> None:
+    global DISTRIBUTOR_ID, CONTROLLER_ID, DISTRIBUTOR_ENTITY
+    DISTRIBUTOR_ID = entity.id
+    DISTRIBUTOR_ENTITY = entity
+    if "--test-nav" in sys.argv:
+        print("🧪 TEST NAVIGATION : Tasks -> choix du réseau -> étape suivante…")
+        step1, step2, step3 = await test_navigation(CLIENT, entity, NETWORK)
+        for label, replies in (("Après Tasks", step1), ("Après choix réseau", step2),
+                               ("Après choix compte", step3)):
+            print(f"📥 {label} : {len(replies)} réponse(s)")
+            for m in replies:
+                boutons = [getattr(b, "text", "?") for b in _flatten_buttons(m)]
+                print(f"   {(m.text or '')[:300]}")
+                if boutons:
+                    print(f"   boutons : {boutons}")
+        return
+    if "--test-click" in sys.argv:
+        print("🧪 TEST RÉEL : envoi de « 📝Tasks📝 » (équivalent du clic sur le bouton du bas)…")
+        replies = await test_click(CLIENT, entity)
+        if replies:
+            for m in replies:
+                boutons = [getattr(b, "text", "?") for b in _flatten_buttons(m)]
+                print(f"📥 Réponse SMM : {(m.text or '')[:300]}")
+                if boutons:
+                    print(f"   boutons : {boutons}")
+        else:
+            print("⏰ Aucune réponse du distributeur dans le délai imparti.")
+        return
+
+    from telethon import events
+
+    try:
+        peer = await resolve_controller(CLIENT, DISTRIBUTOR_ID)
+    except RuntimeError as error:
+        log.warning("Commandes SMM indisponibles : %s Ouvre @DemondraBot puis relance le compagnon.", error)
+    else:
+        CONTROLLER_ID = peer.id
+
+        @CLIENT.on(events.NewMessage(chats=peer, from_users=peer, incoming=True, forwards=False))
+        async def handle_control(event):
+            await control(event.raw_text, peer.id)
+
+        log.info("Panneau SMM associé à @%s. Appuie sur « Mon statut » dans Telegram.",
+                 getattr(peer, "username", None) or peer.id)
+        try:
+            await CLIENT.send_message(peer.id, networks_state())
+        except Exception as error:
+            log.warning("État des réseaux non transmis (%s)", type(error).__name__)
+
+    @CLIENT.on(events.NewMessage(chats=entity, incoming=True))
+    async def handler(event):
+        await on_message(event.message)
+
+    log.info("Écoute SMM — dry_run=%s auto_navigate=%s réseau=%s",
+             DRY_RUN, AUTO_NAVIGATE, NETWORK)
+    await CLIENT.run_until_disconnected()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

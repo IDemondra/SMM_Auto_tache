@@ -1,0 +1,585 @@
+"""Préparation et exécution des tâches de navigation du compagnon SMM."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import random
+import re
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+from urllib.parse import urlparse
+
+
+URL_RE = re.compile(r"https?://[^\s<>\"']+")
+log = logging.getLogger("bot")
+
+
+def _clean_url(url: str) -> str:
+    return url.strip().rstrip(').,;!?>]\"\'…')
+
+
+def web_host(url: str, *, secure: bool = False) -> str:
+    """Hôte HTTP(S) sans identifiants ; HTTPS sur le port standard pour les comptes."""
+    if "\\" in url or any(c.isspace() or ord(c) < 32 for c in url):
+        return ""
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("https", "http") or parsed.username is not None:
+            return ""
+        port = parsed.port
+        if secure and (parsed.scheme != "https" or port not in (None, 443)):
+            return ""
+        return parsed.hostname or ""
+    except ValueError:
+        return ""
+
+
+def _matches_domain(host: str, domain: str) -> bool:
+    domain = domain.lower()
+    return bool(domain and (host == domain or host.endswith("." + domain)))
+
+
+def classify(url: str, cfg: dict) -> tuple[str, dict | None]:
+    """(type, scénario) — 'page_particuliere' si domaine principal + page du scénario."""
+    if _matches_domain(web_host(url), cfg.get("main_domain") or ""):
+        for sc in cfg.get("scenarios", []):
+            if sc.get("url_contains", "") and sc["url_contains"] in url:
+                return "page_particuliere", sc
+        return "site_principal", None
+    return "visite", None
+
+
+def parse_instruction(text: str) -> tuple[int | None, list]:
+    """Instruction en langage simple : 'wait:30' ou 'rester 12 secondes',
+    'scroll', 'click:Texte'. Retourne (secondes d'attente, étapes)."""
+    steps: list = []
+    wait_s = None
+    if text:
+        m = re.search(r"wait[:\s]*(\d+)", text, re.I) or re.search(r"(\d+)\s*(?:sec|second)", text, re.I)
+        if m:
+            wait_s = int(m.group(1))
+        if re.search(r"scroll|défil|defil", text, re.I):
+            steps.append({"scroll_down": 800})
+        if re.search(r"\blike\b|j'aime", text, re.I):
+            steps.append({"click_any_text": ["Like", "J'aime"],
+                          "expect_any_text": ["Unlike", "Aimé", "Liked"]})
+        if re.search(r"\bfollow\b|\bsuivre\b", text, re.I):
+            # Comptes privés : le bouton passe à « Requested » (en attente), pas « Following »
+            steps.append({"click_any_text": ["Follow", "Suivre"],
+                          "expect_any_text": ["Following", "Suivi", "Abonné", "Abonnée",
+                                              "Requested", "Demandé", "Demande envoyée"]})
+        for part in re.split(r"[;\n]", text):
+            part = part.strip()
+            if part[:6].lower() == "click:" and part[6:].strip():
+                steps.append({"click_text": part[6:].strip()})
+    return wait_s, steps
+
+
+def _chromium_path(cfg: dict) -> str:
+    for cand in (
+        cfg.get("browser_executable_path", ""),
+        os.getenv("CHROMIUM_PATH", ""),
+        "/data/data/com.termux/files/usr/bin/chromium-browser",  # Termux
+        "/data/data/com.termux/files/usr/bin/chromium",
+    ):
+        if cand and Path(cand).exists():
+            return cand
+    return ""
+
+
+def _browser_type(pw, cfg: dict):
+    """Moteur navigateur selon config.json : 'firefox' ou 'chromium' (défaut)."""
+    return pw.firefox if str(cfg.get("browser", "chromium")).lower() == "firefox" else pw.chromium
+
+
+def _launch_kw(cfg: dict, headless: bool = True, *, proxy: str | None = None) -> dict:
+    is_ff = str(cfg.get("browser", "chromium")).lower() == "firefox"
+    options = dict(
+        headless=headless,
+        executable_path=None if is_ff else (_chromium_path(cfg) or None),
+        args=[] if is_ff else ["--no-sandbox", "--disable-dev-shm-usage"],
+    )
+    if proxy:
+        options["proxy"] = {"server": proxy}
+        if is_ff:
+            options["firefox_user_prefs"] = {
+                "network.proxy.allow_hijacking_localhost": True,
+                "network.proxy.socks_remote_dns": True,
+                "network.proxy.socks5_remote_dns": True,
+                "network.http.http3.enable": False,
+                "media.peerconnection.enabled": False,
+            }
+        else:
+            options["proxy"]["bypass"] = "<-loopback>"
+            options["args"].extend([
+                "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            ])
+    return options
+
+
+def _context_kw(cfg: dict) -> dict:
+    """Vue mobile pour Termux/phone (Chromium uniquement) : écran tactile Android."""
+    if not cfg.get("mobile") or str(cfg.get("browser", "chromium")).lower() != "chromium":
+        return {}
+    return dict(
+        viewport={"width": 390, "height": 844},
+        is_mobile=True,
+        has_touch=True,
+        device_scale_factor=2,
+        user_agent=("Mozilla/5.0 (Linux; Android 13; Pixel 7 Build/TQ3A.230901.001) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"),
+    )
+
+
+async def _action_button(page, labels: list) -> tuple:
+    """Un seul bouton principal, hors listes de commentaires et suggestions."""
+    match = (None, None)
+    for label in labels:
+        buttons = page.get_by_role("button", name=str(label), exact=True)
+        for i in range(await buttons.count()):
+            candidate = buttons.nth(i)
+            if not await candidate.is_visible():
+                continue
+            if not await candidate.evaluate("""el => {
+                if (el.closest('li, [role="listitem"], aside, [data-testid*="comment" i], [aria-label*="comment" i]'))
+                    return false;
+                const {width, height} = (el.querySelector('svg') || el).getBoundingClientRect();
+                return width * height >= 300;
+            }"""):
+                continue
+            if match[0] is not None:
+                raise RuntimeError("Plusieurs boutons possibles : vérifie la page manuellement.")
+            match = (candidate, label)
+    return match
+
+
+async def _run_step(page, step: dict) -> str | None:
+    result = None
+    if "wait" in step:
+        await page.wait_for_timeout(int(step["wait"]) * 1000)
+    if "goto" in step:
+        await page.goto(step["goto"], wait_until="domcontentloaded", timeout=60000)
+    if "click_text" in step:
+        await page.get_by_text(str(step["click_text"]), exact=False).first.click(timeout=15000)
+    if "click_any_text" in step:
+        expects = step.get("expect_any_text") or []
+        labels = step["click_any_text"]
+        button, label = await _action_button(page, labels + expects)
+        if button is None:
+            raise RuntimeError(f"Aucun bouton principal trouvé pour {labels[0]}.")
+        if label in expects:
+            result = label
+        else:
+            await button.click(timeout=15000)
+            if expects:
+                for _ in range(60):
+                    _, result = await _action_button(page, labels + expects)
+                    if result in expects:
+                        break
+                    await page.wait_for_timeout(500)
+                else:
+                    raise RuntimeError(f"Clic {label} effectué, résultat non confirmé.")
+    if "click_selector" in step:
+        await page.locator(str(step["click_selector"])).first.click(timeout=15000)
+    if "fill_selector" in step:
+        value = step.get("text", "") or os.getenv(step.get("text_env", ""), "")
+        await page.locator(str(step["fill_selector"])).first.fill(str(value), timeout=15000)
+    if "wait_for_selector" in step:
+        await page.locator(str(step["wait_for_selector"])).first.wait_for(
+            state="visible", timeout=15000
+        )
+    if "scroll_down" in step:
+        await page.evaluate(f"window.scrollBy(0, {int(step['scroll_down'])})")
+    return result
+
+
+def _domain_core(domain: str) -> str:
+    dom = str(domain or "").lower().removeprefix("www.")
+    return dom[:-4] if dom.endswith(".com") else dom
+
+
+def profile_account_id(prof: dict) -> str:
+    """Identifiant de compte du profil : champ `account`, sinon le domaine nu."""
+    account = str(prof.get("account") or "").strip().lstrip("@").casefold()
+    return account or _domain_core(prof.get("domain", ""))
+
+
+def profile_key(prof: dict) -> str:
+    """Clé stable d'un profil : domaine seul (historique) ou domaine:compte."""
+    domain = str(prof.get("domain", "")).lower()
+    account = str(prof.get("account") or "").strip().lstrip("@").casefold()
+    return f"{domain}:{account}" if account and domain else domain
+
+
+def profile_display(prof: dict, label: str | None = None) -> str:
+    """Nom affichable : « Instagram » ou « Instagram @alice » si compte nommé."""
+    base = label or _domain_core(prof.get("domain", "")).title()
+    handle = str(prof.get("label") or prof.get("account") or "").strip().lstrip("@")
+    return f"{base} @{handle}" if handle else base
+
+
+def profiles_for_domain(domain: str, cfg: dict) -> list:
+    """Tous les profils d'un domaine (plusieurs comptes possibles), dans l'ordre de config."""
+    wanted = _domain_core(domain)
+    return [p for p in cfg.get("logins", [])
+            if _domain_core(p.get("domain", "")) == wanted]
+
+
+def _matches_account(prof: dict, account: str | None) -> bool:
+    if not account:
+        return True
+    wanted = str(account).strip().lstrip("@").casefold()
+    return wanted in (profile_key(prof).casefold(), profile_account_id(prof),
+                      str(prof.get("label") or "").strip().lstrip("@").casefold())
+
+
+def find_login_profile(query: str, cfg: dict, account: str | None = None) -> dict | None:
+    if "://" in query:
+        return login_profile_for(query, cfg, account=account)
+    q = str(query or "").strip()
+    if ":" in q and "." in q.split(":", 1)[0]:
+        domain, wanted = q.split(":", 1)
+        return find_login_profile(domain, cfg, account=wanted)
+    q = q.lower().removeprefix("www.")
+    for p in cfg.get("logins", []):
+        dom = str(p.get("domain", "")).lower()
+        if dom and q in (dom, _domain_core(dom)) and _matches_account(p, account):
+            return p
+    return None
+
+
+def login_profile_for(url: str, cfg: dict, account: str | None = None) -> dict | None:
+    host = web_host(url, secure=True)
+    return next((p for p in cfg.get("logins", [])
+                 if _matches_domain(host, p["domain"]) and _matches_account(p, account)), None)
+
+
+async def manual_login(domain_arg: str, *, cfg: dict, base: Path) -> None:
+    """Connexion manuelle dans une vraie fenêtre (PC) : la session du profil
+    (cookies) est sauvegardée dans sessions/<réseau>/ et réutilisée par le bot."""
+    prof = find_login_profile(domain_arg, cfg)
+    if not prof:
+        domaines = ", ".join(p.get("domain", "?") for p in cfg.get("logins", [])) or "(aucun profil)"
+        raise SystemExit(f"Aucun profil pour '{domain_arg}'. Profils configurés : {domaines}")
+    exe = _chromium_path(cfg)
+    if "com.termux" in exe:
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
+    from playwright.async_api import async_playwright
+
+    data_dir = prof.get("user_data_dir") or f"sessions/{prof['domain'].split('.')[0]}"
+    async with async_playwright() as pw:
+        ctx = await _browser_type(pw, cfg).launch_persistent_context(
+            str(base / data_dir), **_launch_kw(cfg, headless=False), **_context_kw(cfg)
+        )
+        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        await page.goto(prof.get("url") or f"https://{prof['domain']}",
+                        wait_until="domcontentloaded", timeout=60000)
+        print(f"Fenêtre ouverte sur {prof['domain']} : connecte-toi manuellement,")
+        print("résous le captcha éventuel, puis reviens ici.")
+        await asyncio.to_thread(input, "Après connexion réussie, appuie sur Entrée pour sauvegarder la session… ")
+        await ctx.close()
+        print(f"Session {prof['domain']} sauvegardée dans {data_dir}/")
+
+
+async def _submit_login(page, prof: dict, user: str, password: str) -> None:
+    login_host = web_host(prof["url"], secure=True)
+    for key, value in (("username_selector", user), ("password_selector", password),
+                       ("submit_selector", None)):
+        if not login_host or web_host(page.url, secure=True) != login_host:
+            raise RuntimeError("Connexion interrompue : domaine de connexion inattendu.")
+        field = page.locator(prof[key]).first
+        if value is None:
+            await field.click(timeout=15000)
+        else:
+            await field.fill(value, timeout=15000)
+
+
+async def _do_auth(page, prof: dict, task_url: str, require: bool = False) -> bool:
+    """Si un formulaire de login est visible (page de la tâche, ou page de login
+    du profil quand l'action exige une connexion), le remplit avec les
+    identifiants du .env puis rouvre la tâche. True si connexion effectuée.
+    En session manuelle déjà connectée, aucun formulaire n'est visible : False."""
+    user = os.getenv(prof.get("env_user", "SITE_USERNAME"), "")
+    password = os.getenv(prof.get("env_pass", "SITE_PASSWORD"), "")
+    wanted = prof.get("session_cookies") or ["sessionid", "sessionid_ss", "c_user", "xs"]
+    try:
+        present = await page.context.cookies(f"https://{prof.get('domain', '')}")
+        if any(c.get("name") in wanted for c in present):
+            return False  # déjà connecté (session manuelle/importée) : ne pas naviguer ailleurs
+    except Exception:
+        pass
+    loc = page.locator(prof["username_selector"]).first
+    if not await loc.is_visible():
+        if not require or not prof.get("url"):
+            return False
+        await page.goto(prof["url"], wait_until="domcontentloaded", timeout=60000)
+        loc = page.locator(prof["username_selector"]).first
+        if not await loc.is_visible():  # déjà connecté (session manuelle) : on revient à la tâche
+            await page.goto(task_url, wait_until="domcontentloaded", timeout=60000)
+            return False
+    if not user or not password:
+        raise RuntimeError(
+            f"Identifiants absents pour {prof.get('domain')} : remplis "
+            f"{prof.get('env_user', 'SITE_USERNAME')}/{prof.get('env_pass', 'SITE_PASSWORD')} dans .env, "
+            f"ou utilise l’option --login {prof.get('domain')} du programme."
+        )
+    await _submit_login(page, prof, user, password)
+    await page.wait_for_timeout(3000)
+    await page.goto(task_url, wait_until="domcontentloaded", timeout=60000)
+    return True
+
+
+def _normalize_cookies(data) -> list:
+    """Cookies exportés (extension navigateur ou DevTools) -> format Playwright."""
+    cookies = data.get("cookies", data) if isinstance(data, dict) else data
+    out = []
+    for c in cookies or []:
+        if not isinstance(c, dict) or "name" not in c or "value" not in c:
+            continue
+        item = {k: c[k] for k in ("name", "value", "url", "domain", "path",
+                                  "expires", "httpOnly", "secure", "sameSite") if k in c}
+        if "expires" not in item and "expirationDate" in c:
+            item["expires"] = c["expirationDate"]
+        out.append(item)
+    return out
+
+
+async def _load_cookies(page, prof: dict, base: Path) -> bool:
+    """Charge sessions/<réseau>_cookies.json (exportés depuis ton navigateur connecté)."""
+    rel = prof.get("cookies_file")
+    if not rel:
+        return False
+    path = base / rel
+    if not path.exists():
+        return False
+    cookies = _normalize_cookies(json.loads(path.read_text(encoding="utf-8")))
+    if not cookies:
+        return False
+    await page.context.add_cookies(cookies)
+    log.info("Cookies importés pour %s (%s cookies)", prof.get("domain"), len(cookies))
+    return True
+
+
+async def _session_cookie_names(page, prof: dict) -> list:
+    """Noms des cookies de session présents pour ce domaine (valeurs jamais lues)."""
+    wanted = prof.get("session_cookies") or ["sessionid", "sessionid_ss", "c_user", "xs"]
+    try:
+        cookies = await page.context.cookies(f"https://{prof.get('domain', '')}")
+    except Exception:
+        return []
+    return [c.get("name") for c in cookies if c.get("name") in wanted]
+
+
+def _cookie_names_in_db(path: Path, domain: str) -> set:
+    """Noms des cookies d'un domaine dans une base Firefox/Chromium (valeurs jamais lues)."""
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as con:
+            try:
+                rows = con.execute(
+                    "SELECT name FROM moz_cookies WHERE host LIKE ?", (f"%{domain}%",)).fetchall()
+            except sqlite3.Error:
+                rows = con.execute(
+                    "SELECT name FROM cookies WHERE host_key LIKE ?", (f"%{domain}%",)).fetchall()
+            return {r[0] for r in rows}
+    except Exception:
+        return set()
+
+
+def _cookie_file_names(path: Path, domain: str, wanted: list) -> set:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return set()
+    cookies = data.get("cookies", data) if isinstance(data, dict) else data
+    found = set()
+    target = domain.lower()
+    for cookie in cookies or []:
+        if not isinstance(cookie, dict) or cookie.get("name") not in wanted:
+            continue
+        host = str(cookie.get("domain") or target).lstrip(".").lower()
+        if target and (host == target or host.endswith("." + target) or target.endswith("." + host)):
+            found.add(cookie["name"])
+    return found
+
+
+def profile_session_cookie_names(prof: dict, base: Path) -> list:
+    """Cookies de session présents dans le profil local du réseau (aucune valeur lue)."""
+    wanted = prof.get("session_cookies") or ["sessionid", "sessionid_ss", "c_user", "xs"]
+    domain = prof.get("domain", "")
+    found: set = set()
+    data_dir = prof.get("user_data_dir")
+    if data_dir:
+        root = base / data_dir
+        if root.exists():
+            candidates = [root / "cookies.sqlite", root / "Default/Network/Cookies",
+                          root / "Default/Cookies", root / "Network/Cookies"]
+            for pattern in ("cookies.sqlite", "Cookies"):
+                candidates += list(root.rglob(pattern))
+            seen: set = set()
+            for path in candidates:
+                if path in seen or not path.exists():
+                    continue
+                seen.add(path)
+                found |= _cookie_names_in_db(path, domain)
+    rel = prof.get("cookies_file")
+    if rel and (base / rel).exists():
+        found |= _cookie_file_names(base / rel, domain, wanted)
+    return [n for n in wanted if n in found]
+
+
+async def _dismiss_interstitial(page) -> None:
+    """Ferme les boîtes qui bloquent la page (ex. mobile Instagram :
+    « Save your login info? » -> Not now), sans rien valider d'autre."""
+    for txt in ("Not now", "Pas maintenant", "Plus tard"):
+        loc = page.get_by_role("button", name=txt, exact=True).first
+        try:
+            if await loc.count() > 0 and await loc.is_visible():
+                await loc.click(timeout=3000)
+                log.info("Interstitiel fermé via '%s'", txt)
+                await page.wait_for_timeout(1000)
+                return
+        except Exception:
+            continue
+
+
+async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
+                       proxy: str | None = None, route_handler=None) -> None:
+    """Exécute une tâche dans le navigateur. Un gestionnaire de routes impose une visite anonyme."""
+    exe = _chromium_path(cfg)
+    if "com.termux" in exe:  # Chromium Termux : pas de navigateurs téléchargés par Playwright
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
+    from playwright.async_api import async_playwright
+
+    page = None
+    try:
+        async with async_playwright() as pw:
+            visit_only = route_handler is not None
+            prof = None if visit_only else login_profile_for(task["url"], cfg, account=task.get("account"))
+            launch_kw = _launch_kw(cfg, headless=bool(cfg.get("headless", True)), proxy=proxy)
+            persistent = bool(prof and prof.get("user_data_dir"))
+            if persistent:
+                # Session persistante du profil (connexion manuelle --login ou identifiants)
+                closer = await _browser_type(pw, cfg).launch_persistent_context(
+                    str(base / prof["user_data_dir"]), **launch_kw, **_context_kw(cfg)
+                )
+            else:
+                closer = await _browser_type(pw, cfg).launch(**launch_kw)
+            completed = False
+            try:
+                if persistent:
+                    page = closer.pages[0] if closer.pages else await closer.new_page()
+                else:
+                    context = await closer.new_context(**_context_kw(cfg), service_workers="block")
+                    if route_handler is not None:
+                        await context.route("**/*", route_handler)
+                    page = await context.new_page()
+                if prof:
+                    await _load_cookies(page, prof, base)
+                login = {} if visit_only else cfg.get("login", {})
+                host = web_host(task["url"], secure=True)
+                if login.get("enabled") and host and host == web_host(login["url"], secure=True):
+                    user, password = os.getenv("SITE_USERNAME", ""), os.getenv("SITE_PASSWORD", "")
+                    if not (user and password):
+                        raise RuntimeError("Identifiants site absents du .env (SITE_USERNAME/SITE_PASSWORD)")
+                    await page.goto(login["url"], wait_until="domcontentloaded", timeout=60000)
+                    await _submit_login(page, login, user, password)
+                    await page.wait_for_timeout(2000)
+                response = await page.goto(task["url"], wait_until="domcontentloaded", timeout=60000)
+                if response and response.status >= 400:
+                    raise RuntimeError(f"Page inaccessible (HTTP {response.status}).")
+                try:  # les pages SPA (Instagram…) affichent d'abord un écran de chargement
+                    await page.wait_for_load_state("networkidle", timeout=15000)
+                except Exception:
+                    pass
+                wait_s = task.get("wait_seconds")
+                await page.wait_for_timeout(
+                    int(wait_s if wait_s is not None else cfg.get("visit_wait_seconds", 5)) * 1000
+                )
+                if prof:
+                    if login_profile_for(page.url, cfg) is not prof:
+                        raise RuntimeError("Redirection vers un domaine inattendu.")
+                    require = bool(task.get("auth_requested") or task.get("instruction_steps"))
+                    task["auth_done"] = await _do_auth(page, prof, task["url"], require=require)
+                    if login_profile_for(page.url, cfg) is not prof:
+                        raise RuntimeError("Redirection vers un domaine inattendu après connexion.")
+                    task["session_cookies"] = await _session_cookie_names(page, prof)
+                if task.get("auth_requested") and not task.get("session_cookies"):
+                    raise RuntimeError("Connexion non confirmée : vérifie la session du réseau.")
+                if not visit_only:
+                    await _dismiss_interstitial(page)
+                for txt in ([] if visit_only else cfg.get("generic_click_texts", [])):
+                    try:
+                        loc = page.get_by_text(str(txt), exact=False).first
+                        if await loc.count() > 0:
+                            await loc.click(timeout=5000)
+                    except Exception as e:  # un clic générique ne doit pas faire échouer la visite
+                        log.warning("Clic générique ignoré (%s)", type(e).__name__)
+                if not visit_only:
+                    steps = task.get("instruction_steps", []) + (task.get("scenario") or {}).get("steps", [])
+                    for step in steps:
+                        result = await _run_step(page, step)
+                        if result in ("Requested", "Demandé", "Demande envoyée"):
+                            task["requested"] = True
+                completed = True
+            finally:
+                if page is not None and (not completed or cfg.get("screenshot_on_success", True)):
+                    try:
+                        screenshots.mkdir(exist_ok=True)
+                        shot = screenshots / f"{int(time.time())}_{os.urandom(8).hex()}.png"
+                        await page.screenshot(path=str(shot), timeout=5000)
+                        task["screenshot"] = str(shot)
+                    except Exception as e:
+                        log.warning("Capture impossible (%s)", type(e).__name__)
+                await closer.close()
+    except ImportError as e:
+        raise RuntimeError(
+            "Playwright introuvable. Suis la procédure d’installation pour ton appareil dans le guide."
+        ) from e
+
+
+def action_label(task: dict) -> str:
+    """Action réellement demandée par l'utilisateur (pas le type de lien)."""
+    instr = (task.get("instruction") or "").lower()
+    if "follow" in instr or "suivre" in instr:
+        return "➕ Follow"
+    if "like" in instr or "j'aime" in instr:
+        return "❤️ Like"
+    if task.get("auth_requested"):
+        return "🔐 Connecté + visite"
+    if task.get("instruction_steps"):
+        return "🎯 Action personnalisée"
+    return "👁 Visite"
+
+
+def failure_reason(error: Exception) -> str:
+    if isinstance(error, asyncio.TimeoutError) or type(error).__name__ == "TimeoutError":
+        return "Délai dépassé. Vérifie la capture avant de relancer."
+    if isinstance(error, RuntimeError) and str(error):
+        return str(error)[:400]
+    return f"Action interrompue ({type(error).__name__}). Vérifie la capture."
+
+
+async def wait_between_tasks(last_finished: float | None, cfg: dict) -> None:
+    if last_finished is None:
+        return
+    maximum = min(120.0, max(0.0, float(cfg.get("inter_task_delay_max_seconds", 120))))
+    remaining = random.uniform(0, maximum) - (time.monotonic() - last_finished)
+    if remaining > 0:
+        log.info("Pause de %.0f s avant la prochaine tâche", remaining)
+        await asyncio.sleep(remaining)
+
+
+def make_task(url: str, instruction: str = "", *, cfg: dict, account=None) -> dict:
+    kind, scenario = classify(url, cfg)
+    instruction = URL_RE.sub("", instruction).strip()
+    wait_s, steps = parse_instruction(instruction)
+    return {
+        "url": url, "kind": kind, "scenario": scenario,
+        "instruction": instruction, "wait_seconds": wait_s, "instruction_steps": steps,
+        "auth_requested": bool(re.search(r"auth|connect|login", instruction or "", re.I)),
+        "auth_done": False, "account": account,
+    }

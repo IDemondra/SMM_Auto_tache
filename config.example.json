@@ -1,0 +1,42 @@
+{
+  "browser": "chromium",
+  "mobile": false,
+  "logins": [
+    {
+      "domain": "facebook.com",
+      "url": "https://www.facebook.com/login",
+      "user_data_dir": "sessions/facebook",
+      "cookies_file": "sessions/facebook_cookies.json",
+      "env_user": "FB_USERNAME",
+      "env_pass": "FB_PASSWORD",
+      "username_selector": "input[name='email']",
+      "password_selector": "input[name='pass']",
+      "submit_selector": "button[name='login']",
+      "session_cookies": ["c_user", "xs"]
+    },
+    {
+      "domain": "instagram.com",
+      "url": "https://www.instagram.com/accounts/login/",
+      "user_data_dir": "sessions/instagram",
+      "cookies_file": "sessions/instagram_cookies.json",
+      "env_user": "IG_USERNAME",
+      "env_pass": "IG_PASSWORD",
+      "username_selector": "input[name='username']",
+      "password_selector": "input[name='password']",
+      "submit_selector": "button[type='submit']",
+      "session_cookies": ["sessionid"]
+    },
+    {
+      "domain": "tiktok.com",
+      "url": "https://www.tiktok.com/login/phone-or-email/email",
+      "user_data_dir": "sessions/tiktok",
+      "cookies_file": "sessions/tiktok_cookies.json",
+      "env_user": "TIKTOK_USERNAME",
+      "env_pass": "TIKTOK_PASSWORD",
+      "username_selector": "input[name='email']",
+      "password_selector": "input[name='password']",
+      "submit_selector": "button[type='submit']",
+      "session_cookies": ["sessionid", "sessionid_ss"]
+    }
+  ]
+}
