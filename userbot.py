@@ -35,6 +35,7 @@ from .messages import (
     SMM_OFFLINE_PREFIX,
     SMM_REPORT_PREFIX,
     account_status_lines,
+    companion_state_payload,
     send_report,
 )
 
@@ -585,18 +586,48 @@ def all_accounts_connected() -> bool:
     return True
 
 
-def networks_state(domains=None) -> str:
-    """État des authentifications par compte : Telegram puis chaque profil configuré."""
+def _account_rows(domains=None) -> list:
+    """Lignes (clé, libellé, connecté) de chaque profil local, réseaux sans profil inclus."""
     connected = set(connected_accounts() if domains is None else domains)
     rows = []
     for domain, label in SMM_AUTH_NETWORKS.items():
         profs = automation.profiles_for_domain(domain, CFG)
         if not profs:
-            rows.append((label, domain in connected))
+            rows.append((domain, label, domain in connected))
         else:
-            rows.extend((automation.profile_display(prof, label),
+            rows.extend((automation.profile_key(prof), automation.profile_display(prof, label),
                          automation.profile_key(prof) in connected) for prof in profs)
+    return rows
+
+
+def networks_state(domains=None) -> str:
+    """État des authentifications par compte : Telegram puis chaque profil configuré."""
+    rows = [(label, connected) for _key, label, connected in _account_rows(domains)]
     return "\n".join(account_status_lines(rows))
+
+
+def _status_detail_lines() -> list:
+    """Lignes de détail du statut : écoute/mode, progression éventuelle, aide auth."""
+    mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
+    state = "En pause" if PAUSED else "Écoute active"
+    lines = [f"{state} · {mode}"]
+    if RUN_TARGET:
+        etat = "en cours" if RUN_ACTIVE else "terminée" if RUN_DONE >= RUN_TARGET else "arrêtée"
+        lines.append(f"Automatisation : {etat} {RUN_DONE}/{RUN_TARGET}")
+    if all_accounts_connected():
+        lines.append("Tous tes réseaux sont connectés sur cet appareil.")
+    else:
+        lines.append("Pour (re)connecter un réseau : 🔐 Authentification ci-dessous.")
+    return lines
+
+
+async def _send_state_sync(controller: int) -> None:
+    """Synchronise silencieusement l'état complet : DemondraBot le stocke et répond seul ensuite."""
+    try:
+        await CLIENT.send_message(
+            controller, companion_state_payload(_account_rows(), _status_detail_lines()))
+    except Exception as error:
+        log.warning("Synchro d'état du compagnon impossible (%s)", type(error).__name__)
 
 
 AUTH_MESSAGES = {
@@ -626,6 +657,8 @@ async def _run_auth(prof: dict, label: str, controller: int) -> None:
             connected.append(key)
         message += "\n" + networks_state(connected)
     try:
+        if outcome == "ok":
+            await _send_state_sync(controller)
         await _send_controller_notice(CLIENT, controller, message)
     except Exception as error:
         log.warning("Réponse d’authentification non envoyée (%s)", type(error).__name__)
@@ -716,6 +749,7 @@ async def _automation_loop(controller: int) -> None:
                 await _send_controller_notice(CLIENT, controller, final)
             except Exception as error:
                 log.warning("Bilan d'automatisation non envoyé (%s)", type(error).__name__)
+            await _send_state_sync(controller)
 
 
 async def control(text: str, controller: int) -> None:
@@ -759,6 +793,7 @@ async def control(text: str, controller: int) -> None:
             PAUSED = False
             AUTOMATION_TASK = asyncio.create_task(_automation_loop(controller))
             reply = f"▶ Automatisation commencée : objectif {count} tâche(s). Elle s'arrêtera seule à la fin."
+        await _send_state_sync(controller)
         await _send_controller_notice(CLIENT, controller, reply)
         return
     if text == "DemondraBot · " + SMM_ACTIONS["start"]:
@@ -777,15 +812,7 @@ async def control(text: str, controller: int) -> None:
     mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
     state = "En pause" if PAUSED else "Écoute active"
     if action == "status":
-        connected = connected_accounts()
-        reply = networks_state(connected) + f"\n{state} · {mode}"
-        if RUN_TARGET:
-            etat = "en cours" if RUN_ACTIVE else "terminée" if RUN_DONE >= RUN_TARGET else "arrêtée"
-            reply += f"\nAutomatisation : {etat} {RUN_DONE}/{RUN_TARGET}"
-        if all_accounts_connected():
-            reply += "\nTous tes réseaux sont connectés sur cet appareil."
-        else:
-            reply += "\nPour (re)connecter un réseau : 🔐 Authentification ci-dessous."
+        reply = networks_state(connected_accounts()) + "\n" + "\n".join(_status_detail_lines())
     else:
         reply = f"📱 Telegram connecté · {state}\n{NETWORK.title()} · {mode}"
     if action == "stats":
@@ -804,6 +831,8 @@ async def control(text: str, controller: int) -> None:
         reply += "\nLes nouveaux messages sont ignorés. Une action déjà lancée peut se terminer."
     elif action == "disconnect":
         reply = "🔌 Compagnon arrêté. Session Telegram conservée sur cet appareil."
+    if action != "disconnect":
+        await _send_state_sync(controller)
     await _send_controller_notice(CLIENT, controller, reply)
     if action == "disconnect":
         await CLIENT.disconnect()
@@ -850,6 +879,11 @@ async def listen(entity) -> None:
         @CLIENT.on(events.NewMessage(chats=peer, from_users=peer, incoming=True, forwards=False))
         async def handle_control(event):
             await control(event.raw_text, peer.id)
+            if (event.raw_text or "").strip() == "DemondraBot · " + SMM_ACTIONS["status"]:
+                try:  # accusé-relais invisible : on le retire après traitement
+                    await event.message.delete()
+                except Exception as error:
+                    log.warning("Message-relais Mon statut non supprimé (%s)", type(error).__name__)
 
         log.info("Panneau SMM associé à @%s. Appuie sur « Mon statut » dans Telegram.",
                  getattr(peer, "username", None) or peer.id)
@@ -857,6 +891,7 @@ async def listen(entity) -> None:
             await CLIENT.send_message(peer.id, networks_state())
         except Exception as error:
             log.warning("État des réseaux non transmis (%s)", type(error).__name__)
+        await _send_state_sync(peer.id)
 
     @CLIENT.on(events.NewMessage(chats=entity, incoming=True))
     async def handler(event):

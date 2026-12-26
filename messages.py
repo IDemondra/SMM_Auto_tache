@@ -1,6 +1,7 @@
 """Libellés SMM et envoi des rapports Telegram."""
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
@@ -14,6 +15,7 @@ SMM_AUTH_PREFIX = "DemondraBot · 🔐 Connecter "
 SMM_STATE_PREFIX = "DemondraBot · 🔐 Réseaux connectés : "  # ancien format, toujours reconnu
 SMM_OFFLINE_PREFIX = "🔌 Arrêt du compagnon"
 SMM_REPORT_PREFIX = "DemondraBot · 📣 Rapport compagnon : "
+SMM_SYNC_PREFIX = "DemondraBot · 📊 État compagnon : "  # synchro silencieuse, rien à afficher
 log = logging.getLogger("bot")
 
 
@@ -33,6 +35,51 @@ def auth_status_lines(connected, *, telegram_connected: bool = True) -> list[str
     connected = set(connected)
     rows = [(label, domain in connected) for domain, label in SMM_AUTH_NETWORKS.items()]
     return account_status_lines(rows, telegram_connected=telegram_connected)
+
+
+def validate_companion_state(data) -> dict | None:
+    """Valide un état structuré du compagnon ; None si la forme est suspecte."""
+    if not isinstance(data, dict) or not isinstance(data.get("telegram"), bool):
+        return None
+    raw_accounts, raw_detail = data.get("accounts"), data.get("detail")
+    if not isinstance(raw_accounts, list) or not isinstance(raw_detail, list):
+        return None
+    accounts = []
+    for item in raw_accounts:
+        if not isinstance(item, dict):
+            return None
+        key, label, connected = item.get("key"), item.get("label"), item.get("connected")
+        if (not isinstance(key, str) or not key.strip() or len(key) > 120
+                or not isinstance(label, str) or not label.strip() or len(label) > 80
+                or not isinstance(connected, bool)):
+            return None
+        accounts.append({"key": key.strip(), "label": label.strip(), "connected": connected})
+    detail = []
+    for line in raw_detail:
+        if not isinstance(line, str) or len(line) > 300:
+            return None
+        detail.append(line.strip())
+    return {"telegram": data["telegram"], "accounts": accounts, "detail": detail}
+
+
+def companion_state_payload(accounts, detail_lines, *, telegram_connected: bool = True) -> str:
+    """Message de synchro silencieuse : comptes (clé, libellé, connecté) + lignes de détail."""
+    data = {"telegram": bool(telegram_connected),
+            "accounts": [{"key": key, "label": label, "connected": bool(connected)}
+                         for key, label, connected in accounts],
+            "detail": list(detail_lines)}
+    return SMM_SYNC_PREFIX + json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def parse_companion_state_payload(text: str) -> dict | None:
+    """Extrait et valide l'état structuré d'un message du compagnon, sinon None."""
+    if not (text or "").startswith(SMM_SYNC_PREFIX):
+        return None
+    try:
+        data = json.loads(text[len(SMM_SYNC_PREFIX):])
+    except ValueError:
+        return None
+    return validate_companion_state(data)
 
 
 async def send_report(bot, chat_id: int, task: dict, text: str) -> None:
