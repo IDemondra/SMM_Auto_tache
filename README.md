@@ -31,4 +31,6 @@ Sous Termux/Android, la vue mobile est détectée automatiquement (`"mobile": nu
 3. Lance `python -m smm`. À la première connexion, saisis ton numéro et le code Telegram dans le terminal du compagnon. La session est réutilisée aux lancements suivants.
 4. Dans DemondraBot, ouvre **Mon statut** pour vérifier la connexion, puis **Authentification** pour connecter un réseau social sur ton appareil.
 
+Pour retirer le compte enregistré, laisse le compagnon tourner et touche **Automatisation SMM → Retirer mon compte local**. Le bot revient à **Connecter mon Telegram**. Le terminal confirme la suppression de la session ; tu peux ensuite relancer `python -m smm` quand tu souhaites connecter un compte.
+
 Le compagnon démarre en mode réel. Pour repasser en lecture seule (détection et rapports, aucune exécution), pose `SMM_DRY_RUN=true` dans `.env` (ou `smm/.env` depuis son dossier parent) avant de le lancer. Garde privés ton `.env`, ton fichier de session Telegram et tes profils navigateur.

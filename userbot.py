@@ -71,6 +71,7 @@ RUN_DONE = 0  # tâches prises en charge pendant la boucle en cours
 RUN_ACTIVE = False
 STOP_REQUESTED = False
 AUTOMATION_TASK = None
+SHUTDOWN_TASK: asyncio.Task[bool] | None = None
 DISTRIBUTOR_ENTITY = None
 SELECTED_ACCOUNT = None  # profil choisi chez le distributeur pour les tâches suivantes
 VALIDATE_WORDS = ("done", "check", "complete", "completed", "verify", "submit", "finish",
@@ -552,7 +553,23 @@ async def resolve_controller(client, distributor_id: int):
 
 async def _send_controller_notice(client, controller: int, text: str) -> None:
     """Enveloppe les réponses pour que DemondraBot les affiche comme ses messages."""
-    await client.send_message(controller, SMM_REPORT_PREFIX + text)
+    if SHUTDOWN_TASK is None:
+        await client.send_message(controller, SMM_REPORT_PREFIX + text)
+
+
+async def _shutdown_companion(controller: int, *, remove_session: bool) -> bool:
+    reply = "🔌 Compagnon arrêté. Session Telegram conservée sur cet appareil."
+    if remove_session:
+        reply = ("🗑 Le compagnon s’arrête pour retirer le compte local.\n"
+                 "Attends la confirmation dans le terminal, puis relance python -m smm pour te connecter.")
+    try:
+        await CLIENT.send_message(controller, SMM_OFFLINE_PREFIX)
+        await CLIENT.send_message(controller, SMM_REPORT_PREFIX + reply)
+    except Exception as error:
+        log.warning("Arrêt du compagnon non signalé (%s)", type(error).__name__)
+    finally:
+        await CLIENT.disconnect()
+    return remove_session
 
 
 async def _report_distributor_missing(client, target: str | int) -> None:
@@ -591,8 +608,10 @@ def load_settings(base: Path, *, legacy: bool = False) -> dict:
 
 async def main(base: Path | None = None, *, legacy: bool = False) -> None:
     global BASE, DB_PATH, CFG, CLIENT, CONTROLLER_ID, NETWORK, DRY_RUN, AUTO_NAVIGATE
+    global SHUTDOWN_TASK
     BASE = base if base is not None else CONFIG_EXAMPLE.parent
     CONTROLLER_ID = None
+    SHUTDOWN_TASK = None
     DB_PATH = BASE / "smm_tasks.db"
     configure_console()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -618,7 +637,8 @@ async def main(base: Path | None = None, *, legacy: bool = False) -> None:
         from telethon import TelegramClient
     except ImportError as e:
         raise SystemExit("Telethon introuvable : pip install telethon") from e
-    CLIENT = TelegramClient(str(BASE / "smm_session"), int(api_id), api_hash)
+    session_file = BASE / "smm_session.session"
+    CLIENT = TelegramClient(str(session_file), int(api_id), api_hash)
     print("📱 Connexion à TON compte Telegram : entre ton numéro international,")
     print("   puis saisis dans ce terminal le code reçu dans ton application Telegram.")
     print("   Une session existante sera réutilisée. N’envoie jamais ton code à un bot.")
@@ -634,13 +654,23 @@ async def main(base: Path | None = None, *, legacy: bool = False) -> None:
             raise SystemExit("L'identifiant configuré ne correspond pas à un bot Telegram.")
         await listen(entity)
     finally:
-        if CONTROLLER_ID:
-            try:
-                await CLIENT.send_message(
-                    CONTROLLER_ID, SMM_OFFLINE_PREFIX + ". Session conservée sur cet appareil.")
-            except Exception:
-                pass  # déjà déconnecté (bouton Arrêter) : le signal est déjà parti
-        await CLIENT.disconnect()
+        if SHUTDOWN_TASK is not None:
+            if await SHUTDOWN_TASK:
+                try:
+                    for suffix in ("", "-journal", "-wal", "-shm"):
+                        session_file.with_suffix(".session" + suffix).unlink(missing_ok=True)
+                except OSError:
+                    raise SystemExit("Impossible de supprimer la session Telegram locale. "
+                                     "Vérifie qu’aucun autre compagnon ne l’utilise.") from None
+                print("🗑 Session Telegram supprimée. Relance python -m smm pour te connecter.")
+        else:
+            if CONTROLLER_ID and CLIENT.is_connected():
+                try:
+                    await CLIENT.send_message(
+                        CONTROLLER_ID, SMM_OFFLINE_PREFIX + ". Session conservée sur cet appareil.")
+                except Exception as error:
+                    log.warning("Arrêt du compagnon non signalé (%s)", type(error).__name__)
+            await CLIENT.disconnect()
 
 
 async def _wait_for_session(page, prof: dict, timeout: float, interval: float = 2.0) -> str:
@@ -745,6 +775,8 @@ def _status_detail_lines(connected: list[str]) -> list[str]:
 
 async def _send_state_sync(controller: int, *, connected: list[str] | None = None) -> None:
     """Synchronise silencieusement l'état complet : DemondraBot le stocke et répond seul ensuite."""
+    if SHUTDOWN_TASK is not None:
+        return
     try:
         if connected is None:
             connected = connected_accounts()
@@ -885,6 +917,9 @@ async def _automation_loop(controller: int) -> None:
 
 async def control(text: str, controller: int) -> None:
     global PAUSED, RUN_TARGET, RUN_DONE, RUN_ACTIVE, STOP_REQUESTED, AUTOMATION_TASK, TASK_TYPES
+    global SHUTDOWN_TASK
+    if SHUTDOWN_TASK is not None:
+        return
     text = (text or "").strip()
     if text.startswith(SMM_AUTH_PREFIX):
         raw_label = text[len(SMM_AUTH_PREFIX):].strip()
@@ -939,9 +974,16 @@ async def control(text: str, controller: int) -> None:
                    if text == "DemondraBot · " + label), None)
     if not action:
         return
-    if action in ("pause", "resume", "disconnect"):
-        PAUSED = action != "resume"
-    if action in ("stop", "disconnect"):
+    if action in ("disconnect", "removeaccount"):
+        PAUSED = STOP_REQUESTED = True
+        # Telethon annule ce gestionnaire pendant disconnect().
+        SHUTDOWN_TASK = asyncio.create_task(
+            _shutdown_companion(controller, remove_session=action == "removeaccount"))
+        await asyncio.shield(SHUTDOWN_TASK)
+        return
+    if action in ("pause", "resume"):
+        PAUSED = action == "pause"
+    if action == "stop":
         STOP_REQUESTED = True
     mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
     state = "En pause" if PAUSED else "Écoute active"
@@ -965,20 +1007,8 @@ async def control(text: str, controller: int) -> None:
         reply += f"\nArrêt demandé : {RUN_DONE}/{RUN_TARGET} tâche(s). La tâche en cours peut se terminer."
     elif action == "pause":
         reply += "\nLes nouveaux messages sont ignorés. Une action déjà lancée peut se terminer."
-    elif action == "disconnect":
-        reply = "🔌 Compagnon arrêté. Session Telegram conservée sur cet appareil."
-    elif action == "removeaccount":
-        reply = ("🗑 Compte local retiré de cet appareil : la session Telegram est supprimée.\n"
-                 "Relance python -m smm pour connecter un autre compte.")
-    if action not in ("disconnect", "removeaccount"):
-        await _send_state_sync(controller, connected=connected)
+    await _send_state_sync(controller, connected=connected)
     await _send_controller_notice(CLIENT, controller, reply)
-    if action == "disconnect":
-        await CLIENT.disconnect()
-    elif action == "removeaccount":
-        await CLIENT.disconnect()
-        for session_file in (BASE / "smm_session.session", BASE / "smm_session.session-journal"):
-            session_file.unlink(missing_ok=True)
 
 
 async def listen(entity) -> None:
