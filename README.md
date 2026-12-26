@@ -26,7 +26,7 @@ Pour utiliser le format mobile, copie `config.example.json` vers `config.json` d
 
 ## Connexion
 
-1. Copie `.env.example` vers `.env` depuis `smm/`, ou `smm/.env.example` vers `smm/.env` depuis son dossier parent. Renseigne `TELEGRAM_API_ID` et `TELEGRAM_API_HASH` issus de ton application Telegram. [Créer une application Telegram](https://my.telegram.org/apps)
+1. Aucun `.env` à remplir : les identifiants d’application Telegram sont intégrés au code. Copie `.env.example` vers `.env` uniquement si tu veux régler une variable facultative (`SMM_DRY_RUN`, `SMM_ACCOUNT_USERNAME`…).
 2. Dans ton chat privé avec [DemondraBot](https://t.me/DemondraBot), envoie `/start`, demande un PIN, puis saisis les huit chiffres reçus.
 3. Lance `python -m smm`. À la première connexion, saisis ton numéro et le code Telegram dans le terminal du compagnon. La session est réutilisée aux lancements suivants.
 4. Dans DemondraBot, ouvre **Mon statut** pour vérifier la connexion, puis **Authentification** pour connecter un réseau social sur ton appareil.

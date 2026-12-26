@@ -20,7 +20,7 @@ FILES = {
     "smm/.env.example": ".env.example",
     "smm/config.example.json": "config.example.json",
 }
-ENV_DEFAULTS = {"SMM_NETWORK": "instagram", "SMM_DRY_RUN": "true", "SMM_AUTO_NAVIGATE": "false"}
+ENV_DEFAULTS = {"SMM_DRY_RUN": "true", "SMM_AUTO_NAVIGATE": "false"}
 
 
 def env_template(source: Path) -> bytes:

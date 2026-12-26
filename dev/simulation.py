@@ -85,11 +85,8 @@ async def simulate():
     os.environ.pop("SMM_ACCOUNT_USERNAME", None)
     smm.CFG = {"inter_task_delay_max_seconds": 0, "logins": [{"domain": "instagram.com"}]}
     os.environ["SMM_BOT_ID"] = "424242"
-    assert smm._distributor_target() == 424242
-    os.environ.pop("SMM_BOT_ID")
-    os.environ["SMM_BOT_USERNAME"] = "@SmmKingdom"
-    assert smm._distributor_target() == "SmmKingdom"
-    print("[OK] cible distributeur : ID numérique Telegram Web ou @username acceptés")
+    assert smm._distributor_target() == "SmmKingdomTasksBot"
+    print("[OK] cible distributeur : figée en dur sur @SmmKingdomTasksBot, .env ignoré")
     ent = await smm.resolve_distributor(FakeClient(), 424242)
     assert ent.id == 424242
     print("[OK] résolution distributeur : retrouvée dans les dialogues quand l'ID seul ne suffit pas")

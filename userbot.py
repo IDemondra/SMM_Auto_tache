@@ -49,6 +49,10 @@ DISTRIBUTOR_ID = None
 CONTROLLER_ID = None
 DEFAULT_CONTROLLER_ID = 9052862031  # Identifiant public du DemondraBot de cette installation.
 DEFAULT_DISTRIBUTOR_USERNAME = "SmmKingdomTasksBot"
+# Identifiants d'application Telegram intégrés : le client n'a rien à remplir.
+# Un .env local peut encore les remplacer pour un poste de développement.
+DEFAULT_TELEGRAM_API_ID = '39843208'
+DEFAULT_TELEGRAM_API_HASH = '8f641771f940507a828d34a087d92a9d'
 PENDING_PROOF: dict = {}  # (distributeur, message, URL) -> (capture, expiration)
 TASK_LOCK = asyncio.Lock()
 AUTH_TASK = None
@@ -391,14 +395,8 @@ def _env_bool(name: str, default: bool) -> bool:
 
 
 def _distributor_target():
-    """ID numérique (ex. ouvert via web.telegram.org/a/#1076933748) ou @username."""
-    raw = (os.getenv("SMM_BOT_ID", "") or "").strip()
-    if raw:
-        try:
-            return int(raw)
-        except ValueError:
-            return raw.lstrip("@")
-    return os.getenv("SMM_BOT_USERNAME", "").strip().lstrip("@") or DEFAULT_DISTRIBUTOR_USERNAME
+    """Distributeur figé en dur pour cette installation : pas de réglage .env."""
+    return DEFAULT_DISTRIBUTOR_USERNAME
 
 
 async def resolve_distributor(client, target, *, hint: str = ""):
@@ -418,29 +416,17 @@ async def resolve_distributor(client, target, *, hint: str = ""):
             return ent
     label = f"ID {target}" if isinstance(target, int) else f"@{target}"
     if not hint:
-        hint = ("Ouvre sa conversation dans Telegram puis relance, ou retire SMM_BOT_ID de smm/.env "
-                f"pour utiliser @{DEFAULT_DISTRIBUTOR_USERNAME}." if isinstance(target, int) else
-                "Vérifie le nom du bot sur Telegram et le réglage SMM_BOT_USERNAME, puis relance.")
+        hint = "Ouvre sa conversation dans Telegram puis relance le compagnon."
     raise RuntimeError(f"Distributeur {label} introuvable ({direct_error}). {hint}")
 
 
 async def resolve_controller(client, distributor_id: int):
-    supplied_id = os.getenv("DEMONDRA_BOT_ID", "").strip()
-    username = os.getenv("DEMONDRA_BOT_USERNAME", "").strip().lstrip("@")
-    try:
-        expected_id = int(supplied_id) if supplied_id else None
-    except ValueError:
-        raise RuntimeError("DEMONDRA_BOT_ID doit être un identifiant numérique.") from None
-    if expected_id is not None and expected_id <= 0:
-        raise RuntimeError("DEMONDRA_BOT_ID doit être un identifiant positif.")
-    if not username and expected_id is None:
-        username, expected_id = "DemondraBot", DEFAULT_CONTROLLER_ID
+    """DemondraBot figé en dur pour cette installation : pas de réglage .env."""
     peer = await resolve_distributor(
-        client, username or expected_id,
-        hint="Ouvre la conversation avec @DemondraBot dans Telegram puis relance, ou vérifie "
-             "DEMONDRA_BOT_ID/DEMONDRA_BOT_USERNAME dans smm/.env.")
+        client, "DemondraBot",
+        hint="Ouvre la conversation avec @DemondraBot dans Telegram puis relance le compagnon.")
     if (not getattr(peer, "bot", False) or peer.id == distributor_id or
-            (expected_id is not None and peer.id != expected_id)):
+            peer.id != DEFAULT_CONTROLLER_ID):
         raise RuntimeError("Le bot de commande ne correspond pas à l’identifiant attendu.")
     return peer
 
@@ -499,14 +485,11 @@ async def main(base: Path | None = None, *, legacy: bool = False) -> None:
             raise SystemExit("Usage : python -m smm --login <domaine>")
         await automation.manual_login(sys.argv[arg], cfg=CFG, base=BASE)
         return
-    api_id = os.getenv("TELEGRAM_API_ID", "")
-    api_hash = os.getenv("TELEGRAM_API_HASH", "")
+    api_id = os.getenv("TELEGRAM_API_ID", "") or DEFAULT_TELEGRAM_API_ID
+    api_hash = os.getenv("TELEGRAM_API_HASH", "") or DEFAULT_TELEGRAM_API_HASH
     target = _distributor_target()
     if not api_id or not api_hash:
-        raise SystemExit(
-            "TELEGRAM_API_ID/API_HASH manquants dans le .env du compagnon : crée une application sur "
-            "https://my.telegram.org (localement, pour TON compte) puis remplis .env")
-    NETWORK = os.getenv("SMM_NETWORK", "instagram").lower()
+        raise SystemExit("Identifiants Telegram intégrés absents du code du compagnon.")
     DRY_RUN = _env_bool("SMM_DRY_RUN", True)
     AUTO_NAVIGATE = not DRY_RUN and _env_bool("SMM_AUTO_NAVIGATE", False)
     if DRY_RUN and ("--test-nav" in sys.argv or "--test-click" in sys.argv):
