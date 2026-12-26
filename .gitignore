@@ -1,0 +1,40 @@
+# Secrets et configuration locale
+.env
+.env.*
+!.env.example
+/config.json
+
+# Données générées par les lancements et connexions
+*.db
+*.db-*
+*.log*
+screenshots/
+sessions/
+*_cookies.json
+preuve*.png
+
+# Sessions Telegram
+*.session
+*.session-*
+
+# Données de l'ancien lanceur
+legacy/
+
+# Archives de distribution générées
+dist/
+
+# Caches Python, tests et qualité
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Artefacts Playwright éventuels
+test-results/
+playwright-report/
+
+# Index CodeGraph local
+.codegraph/
