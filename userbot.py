@@ -5,8 +5,9 @@ Programme « compte personnel » (userbot) — Smm Kingdom Tasks.
 CHAQUE personne lance SA copie sur SON appareil, avec SA session Telegram
 locale. Ne jamais partager le fichier de session ni les codes de connexion.
 
-Mode par défaut : dry-run (lecture seule) — détecte les tâches du distributeur
-et les rapporte, sans rien exécuter ni valider.
+Mode par défaut : réel — détecte les tâches du distributeur et les exécute
+via le moteur Playwright. SMM_DRY_RUN=true : lecture seule, détection et
+rapport uniquement, sans rien exécuter ni valider.
 SMM_DRY_RUN=false : exécute via le moteur Playwright puis clique un éventuel
 bouton de validation dans le message du distributeur.
 
@@ -60,7 +61,7 @@ AUTH_TASK = None
 LAST_FINISHED = None
 LAST_TASK = None
 NETWORK = "instagram"
-DRY_RUN = True
+DRY_RUN = False
 AUTO_NAVIGATE = False
 PAUSED = False
 RUN_TARGET = 0  # nombre de tâches demandé avec ▶ Commencer l'automatisation
@@ -491,7 +492,7 @@ async def main(base: Path | None = None, *, legacy: bool = False) -> None:
     target = _distributor_target()
     if not api_id or not api_hash:
         raise SystemExit("Identifiants Telegram intégrés absents du code du compagnon.")
-    DRY_RUN = _env_bool("SMM_DRY_RUN", True)
+    DRY_RUN = _env_bool("SMM_DRY_RUN", False)  # réel par défaut : la commande seule suffit, SMM_DRY_RUN=true réactive la lecture seule
     AUTO_NAVIGATE = not DRY_RUN and _env_bool("SMM_AUTO_NAVIGATE", False)
     if DRY_RUN and ("--test-nav" in sys.argv or "--test-click" in sys.argv):
         raise SystemExit("Ces options utilisent Telegram en direct. Le compagnon est en mode test.")
@@ -778,9 +779,9 @@ async def control(text: str, controller: int) -> None:
         if DRY_RUN:
             await _send_controller_notice(
                 CLIENT, controller,
-                "🧪 Le compagnon SMM est en mode test. Aucune tâche n’a démarré.\n"
-                "Pour lancer des tâches, active le mode réel sur l’appareil où tourne le compagnon, "
-                "puis relance-le.")
+                "🧪 Le compagnon SMM est en lecture seule (SMM_DRY_RUN=true dans smm/.env sur cet appareil). "
+                "Aucune tâche n’a démarré.\n"
+                "Pour lancer des tâches : règle SMM_DRY_RUN=false dans smm/.env, puis relance python -m smm.")
             return
         elif AUTOMATION_TASK is not None and not AUTOMATION_TASK.done():
             reply = f"⏳ Automatisation déjà en cours : {RUN_DONE}/{RUN_TARGET} tâche(s)."

@@ -31,4 +31,4 @@ Pour utiliser le format mobile, copie `config.example.json` vers `config.json` d
 3. Lance `python -m smm`. À la première connexion, saisis ton numéro et le code Telegram dans le terminal du compagnon. La session est réutilisée aux lancements suivants.
 4. Dans DemondraBot, ouvre **Mon statut** pour vérifier la connexion, puis **Authentification** pour connecter un réseau social sur ton appareil.
 
-Le compagnon démarre en mode test. Le réglage `SMM_DRY_RUN` de `.env` (ou `smm/.env` depuis son dossier parent) est lu à chaque lancement. Garde privés ton `.env`, ton fichier de session Telegram et tes profils navigateur.
+Le compagnon démarre en mode réel. Pour repasser en lecture seule (détection et rapports, aucune exécution), pose `SMM_DRY_RUN=true` dans `.env` (ou `smm/.env` depuis son dossier parent) avant de le lancer. Garde privés ton `.env`, ton fichier de session Telegram et tes profils navigateur.
