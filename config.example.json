@@ -1,6 +1,6 @@
 {
   "browser": "chromium",
-  "mobile": false,
+  "mobile": null,
   "logins": [
     {
       "domain": "facebook.com",

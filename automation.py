@@ -8,6 +8,7 @@ import os
 import random
 import re
 import sqlite3
+import sys
 import time
 from contextlib import closing
 from pathlib import Path
@@ -121,9 +122,24 @@ def _launch_kw(cfg: dict, headless: bool = True, *, proxy: str | None = None) ->
     return options
 
 
+def _is_mobile(cfg: dict) -> bool:
+    """Mobile explicite, sinon détection Termux/Android de l'appareil compagnon.
+
+    Le user-agent du navigateur n'existe qu'après création du contexte :
+    impossible de s'en servir pour décider de ce même contexte.
+    """
+    setting = cfg.get("mobile")
+    if setting is not None:
+        return bool(setting)
+    if os.getenv("TERMUX_VERSION"):
+        return True
+    termux_root = "/data/data/com.termux"
+    return Path(termux_root).exists() or termux_root in sys.executable or termux_root in sys.prefix
+
+
 def _context_kw(cfg: dict) -> dict:
     """Vue mobile pour Termux/phone (Chromium uniquement) : écran tactile Android."""
-    if not cfg.get("mobile") or str(cfg.get("browser", "chromium")).lower() != "chromium":
+    if not _is_mobile(cfg) or str(cfg.get("browser", "chromium")).lower() != "chromium":
         return {}
     return dict(
         viewport={"width": 390, "height": 844},

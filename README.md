@@ -22,7 +22,7 @@ pkg install python nodejs chromium
 python -m pip install -r requirements-termux.txt
 ```
 
-Pour utiliser le format mobile, copie `config.example.json` vers `config.json` depuis `smm/`, ou ajoute le préfixe `smm/` depuis son dossier parent, puis règle `"mobile": true`.
+Sous Termux/Android, la vue mobile est détectée automatiquement (`"mobile": null` dans le modèle livré) ; copie `config.example.json` vers `config.json` depuis `smm/`, ou ajoute le préfixe `smm/` depuis son dossier parent, et ne force `"mobile": true/false` que si besoin.
 
 ## Connexion
 

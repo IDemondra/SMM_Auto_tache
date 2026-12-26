@@ -9,7 +9,8 @@ from pathlib import Path
 SMM_ACTIONS = {"status": "📊 Mon statut", "start": "▶ Commencer l'automatisation",
                "stop": "⏹ Arrêter l'automatisation", "pause": "⏸ Pause SMM", "resume": "▶ Reprendre SMM",
                "stats": "📈 Mes statistiques", "settings": "⚙️ Mes paramètres",
-               "disconnect": "🔌 Arrêter la connexion locale"}
+               "disconnect": "🔌 Arrêter la connexion locale",
+               "removeaccount": "🗑 Retirer mon compte local"}
 SMM_AUTH_NETWORKS = {"facebook.com": "Facebook", "instagram.com": "Instagram", "tiktok.com": "TikTok"}
 SMM_AUTH_PREFIX = "DemondraBot · 🔐 Connecter "
 SMM_STATE_PREFIX = "DemondraBot · 🔐 Réseaux connectés : "  # ancien format, toujours reconnu

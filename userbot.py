@@ -56,12 +56,14 @@ DEFAULT_DISTRIBUTOR_USERNAME = "SmmKingdomTasksBot"
 DEFAULT_TELEGRAM_API_ID = '39843208'
 DEFAULT_TELEGRAM_API_HASH = '8f641771f940507a828d34a087d92a9d'
 PENDING_PROOF: dict = {}  # (distributeur, message, URL) -> (capture, expiration)
+COMPLETE_PENDING: dict = {}  # même clé -> expiration du clic « Complet » attendu après l'envoi
 TASK_LOCK = asyncio.Lock()
 AUTH_TASK = None
 LAST_FINISHED = None
 LAST_TASK = None
 NETWORK = "instagram"
 DRY_RUN = False
+TASK_TYPES: frozenset = frozenset({"follow", "like"})  # choix au démarrage, autre type -> Skip
 AUTO_NAVIGATE = False
 PAUSED = False
 RUN_TARGET = 0  # nombre de tâches demandé avec ▶ Commencer l'automatisation
@@ -71,10 +73,12 @@ STOP_REQUESTED = False
 AUTOMATION_TASK = None
 DISTRIBUTOR_ENTITY = None
 SELECTED_ACCOUNT = None  # profil choisi chez le distributeur pour les tâches suivantes
-VALIDATE_WORDS = ("done", "check", "complete", "verify", "submit", "finish",
+VALIDATE_WORDS = ("done", "check", "complete", "completed", "verify", "submit", "finish",
                   "terminé", "valider", "fait")
 UPLOAD_WORDS = ("upload", "send", "screenshot", "capture", "envoyer", "upload screenshot",
                 "send screenshot", "envoyer une capture")
+COMPLETE_WORDS = ("complet", "complete", "completed")  # bouton vert du distributeur après la preuve
+SKIP_WORDS = ("skip", "passer", "ignorer")  # tâche d'un type non choisi : on passe à la suivante
 
 
 def _now() -> str:
@@ -201,6 +205,7 @@ async def _send_proof(msg) -> None:
         log.warning("Preuve non transmise (%s)", type(error).__name__)
         await report_owner(f"⚠️ Échec de l’envoi de la capture au distributeur.\n{key[2]}")
         return
+    COMPLETE_PENDING[key] = time.monotonic() + 120  # le distributeur répond par son bouton vert
     await report_owner(f"📸 Capture envoyée au distributeur pour validation.\n{key[2]}")
 
 
@@ -286,10 +291,12 @@ def _account_key_for(domain: str | None, candidate: str | None = None) -> str | 
 
 async def on_message(msg, account=None) -> None:
     global LAST_FINISHED, LAST_TASK, SELECTED_ACCOUNT
-    if PAUSED or getattr(msg, "out", False):
+    if getattr(msg, "out", False):
         return  # nos propres envois (navigation) : pas une tâche
     text = getattr(msg, "text", None) or getattr(msg, "caption", None) or ""
     urls = extract_task_urls(msg)
+    if PAUSED and (urls or (not PENDING_PROOF and not COMPLETE_PENDING)):
+        return  # en pause : seuls la preuve et son bouton Complet passent encore
     if DRY_RUN:
         for url in urls:
             action = guess_action(text, url)
@@ -301,6 +308,9 @@ async def on_message(msg, account=None) -> None:
     for key, (_, expires) in list(PENDING_PROOF.items()):
         if time.monotonic() >= expires:
             del PENDING_PROOF[key]
+    for key, expires in list(COMPLETE_PENDING.items()):
+        if time.monotonic() >= expires:
+            del COMPLETE_PENDING[key]
     if not urls and re.search(r"\b(screenshot|capture|proof|preuve)\b", text, re.I):
         request = re.search(r"\b(send|upload|provide|attach|submit|envoie|envoyez|envoyer|joindre|fournir)\b",
                             text, re.I)
@@ -308,6 +318,23 @@ async def on_message(msg, account=None) -> None:
         if not negative and (request or _button_index(msg, UPLOAD_WORDS) is not None):
             await _send_proof(msg)
         return
+    if not urls and COMPLETE_PENDING:  # bouton vert du distributeur après l'envoi de la capture
+        index = _button_index(msg, COMPLETE_WORDS)
+        if index is not None:
+            key = max((k for k in COMPLETE_PENDING if k[0] == DISTRIBUTOR_ID),
+                      key=lambda k: k[1], default=None)
+            if key is not None:
+                del COMPLETE_PENDING[key]
+                try:
+                    await msg.click(index)
+                except Exception as error:
+                    log.warning("Bouton Complet non cliqué (%s)", type(error).__name__)
+                    await report_owner(f"⚠️ Bouton Complet non cliqué après l'envoi de la capture.\n{key[2]}")
+                    return
+                await report_owner(f"✅ Bouton Complet cliqué après l'envoi de la capture.\n{key[2]}")
+                return
+    if PAUSED:
+        return  # preuve/Complet ci-dessus : fin d'une tâche déjà exécutée, toujours traités
     if not urls and AUTO_NAVIGATE and "choose social network" in text.lower() and CLIENT is not None:
         await CLIENT.send_message(DISTRIBUTOR_ID, NETWORK.title())
         log.info("Navigation auto : réseau %s choisi", NETWORK)
@@ -329,6 +356,20 @@ async def on_message(msg, account=None) -> None:
                 if RUN_ACTIVE and RUN_TARGET and RUN_DONE >= RUN_TARGET:
                     return  # objectif atteint : ne pas lancer une tâche de trop
                 action = guess_action(text, url)
+                if action in ("follow", "like") and action not in TASK_TYPES:
+                    if db_new_task(msg.id, url, action):
+                        index = _button_index(msg, SKIP_WORDS)
+                        if index is not None:
+                            try:
+                                await msg.click(index)
+                                log.info("Tâche %s ignorée (choix %s) : Skip cliqué", action,
+                                         "/".join(sorted(TASK_TYPES)))
+                            except Exception as error:
+                                log.warning("Skip non cliqué (%s)", type(error).__name__)
+                        else:
+                            log.info("Tâche %s ignorée (choix %s), aucun bouton Skip", action,
+                                     "/".join(sorted(TASK_TYPES)))
+                    continue
                 if not db_new_task(msg.id, url, action, record=False):
                     continue
                 await automation.wait_between_tasks(LAST_FINISHED, CFG)
@@ -378,7 +419,7 @@ def pick_account_label(messages, preferred: str = "") -> str:
     return labels[0] if len(labels) == 1 else ""
 
 
-def _rotation_labels() -> list:
+def _rotation_labels() -> list[str]:
     """Comptes à essayer à tour de rôle : profils locaux du réseau courant.
 
     Un SMM_ACCOUNT_USERNAME explicite épingle un seul compte (pas de rotation).
@@ -391,27 +432,28 @@ def _rotation_labels() -> list:
     domain = _network_domain()
     if not domain:
         return []
-    labels = []
+    labels: dict[str, str] = {}
     for prof in automation.profiles_for_domain(domain, CFG):
         label = next((str(prof.get(k) or "").strip().lstrip("@")
                       for k in ("distributor_label", "label", "account", "username")
                       if str(prof.get(k) or "").strip()), "")
-        if label and label.casefold() not in {item.casefold() for item in labels}:
-            labels.append(label)
-    return labels
+        if label:
+            labels.setdefault(label.casefold(), label)
+    return list(labels.values())
 
 
 _ACCOUNT_LINE_RE = re.compile(r"✅\s*@?([\w.\-]+)|@?([\w.\-]+)\s*\(/remove_\d+\)")
 
 
-def _detected_distributor_accounts(messages, domain: str) -> list:
+def _detected_distributor_accounts(messages, domain: str) -> list[str]:
     """Comptes déjà enregistrés chez le distributeur pour ce réseau.
 
     Lus dans le menu Tasks (étape 1) : section du réseau, lignes
     « ✅ pseudo (/remove_…) » — jamais devinés depuis la configuration locale.
     """
     headings = {label.casefold(): dom for dom, label in SMM_AUTH_NETWORKS.items()}
-    found, current = [], None
+    found: dict[str, str] = {}
+    current = None
     for msg in messages or []:
         for raw in (getattr(msg, "text", "") or "").splitlines():
             line = raw.strip()
@@ -426,36 +468,40 @@ def _detected_distributor_accounts(messages, domain: str) -> list:
                 match = _ACCOUNT_LINE_RE.search(line)
                 if match:
                     pseudo = (match.group(1) or match.group(2) or "").strip().lstrip("@")
-                    if pseudo and pseudo.casefold() not in {p.casefold() for p in found}:
-                        found.append(pseudo)
-    return found
+                    if pseudo:
+                        found.setdefault(pseudo.casefold(), pseudo)
+    return list(found.values())
 
 
-def _next_rotation_label(messages, excluded=()) -> str:
-    """Prochain compte à essayer : détecté chez le distributeur, configuré
-    localement (pour pouvoir exécuter), et pas encore essayé ce cycle."""
+def _rotation_candidates(messages) -> list[str]:
+    """Comptes du distributeur compatibles avec les profils locaux."""
     domain = _network_domain()
     if not domain:
-        return ""
+        return []
     detected = _detected_distributor_accounts(messages, domain)
-    local = _rotation_labels()
-    excluded_cf = {str(x).strip().lstrip("@").casefold() for x in excluded}
-    candidates = [p for p in detected if p.casefold() not in excluded_cf]
+    local = {label.casefold() for label in _rotation_labels()}
     if local:
-        local_cf = {label.casefold() for label in local}
-        candidates = [p for p in candidates if p.casefold() in local_cf]
-    return candidates[0] if candidates else ""
+        return [label for label in detected if label.casefold() in local]
+    return detected
+
+
+async def _navigate(client, entity, network: str, timeout: float, interval: float, exclude_labels):
+    step1 = await test_click(client, entity, timeout, interval)
+    step2 = await send_and_wait(client, entity, network.title(), timeout, interval)
+    candidates = _rotation_candidates(step1)
+    excluded = {str(label).strip().lstrip("@").casefold() for label in exclude_labels}
+    account = next((label for label in candidates if label.casefold() not in excluded), "")
+    if not account:
+        account = pick_account_label(step2, os.getenv("SMM_ACCOUNT_USERNAME", ""))
+    step3 = await send_and_wait(client, entity, account, timeout, interval) if account else []
+    return (step1, step2, step3), account, candidates
 
 
 async def test_navigation(client, entity, network: str, timeout: float = 20, interval: float = 2,
                           exclude_labels=()):
     """Navigation complète : Tasks -> réseau -> choix du compte -> étape suivante."""
-    step1 = await test_click(client, entity, timeout, interval)
-    step2 = await send_and_wait(client, entity, network.title(), timeout, interval)
-    account = _next_rotation_label(step1, exclude_labels) or pick_account_label(
-        step2, os.getenv("SMM_ACCOUNT_USERNAME", ""))
-    step3 = await send_and_wait(client, entity, account, timeout, interval) if account else []
-    return step1, step2, step3
+    steps, _, _ = await _navigate(client, entity, network, timeout, interval, exclude_labels)
+    return steps
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -648,17 +694,17 @@ def connected_networks() -> list[str]:
             if domain in connected or any(k.startswith(domain + ":") for k in connected)]
 
 
-def all_accounts_connected() -> bool:
+def all_accounts_connected(connected: list[str] | None = None) -> bool:
     """True si chaque profil configuré (tous réseaux) a une session."""
-    connected = set(connected_accounts())
+    connected_keys = set(connected_accounts() if connected is None else connected)
     for domain in SMM_AUTH_NETWORKS:
         profs = automation.profiles_for_domain(domain, CFG)
-        if not profs or any(automation.profile_key(p) not in connected for p in profs):
+        if not profs or any(automation.profile_key(p) not in connected_keys for p in profs):
             return False
     return True
 
 
-def _account_rows(domains=None) -> list:
+def _account_rows(domains=None) -> list[tuple[str, str, bool]]:
     """Lignes (clé, libellé, connecté) de chaque profil local, réseaux sans profil inclus."""
     connected = set(connected_accounts() if domains is None else domains)
     rows = []
@@ -666,9 +712,9 @@ def _account_rows(domains=None) -> list:
         profs = automation.profiles_for_domain(domain, CFG)
         if not profs:
             rows.append((domain, label, domain in connected))
-        else:
-            rows.extend((automation.profile_key(prof), automation.profile_display(prof, label),
-                         automation.profile_key(prof) in connected) for prof in profs)
+        for prof in profs:
+            key = automation.profile_key(prof)
+            rows.append((key, automation.profile_display(prof, label), key in connected))
     return rows
 
 
@@ -678,26 +724,32 @@ def networks_state(domains=None) -> str:
     return "\n".join(account_status_lines(rows))
 
 
-def _status_detail_lines() -> list:
+def _status_detail_lines(connected: list[str]) -> list[str]:
     """Lignes de détail du statut : écoute/mode, progression éventuelle, aide auth."""
     mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
     state = "En pause" if PAUSED else "Écoute active"
     lines = [f"{state} · {mode}"]
+    if TASK_TYPES == frozenset({"follow"}):
+        lines.append("Tâches : Follow seulement")
+    elif TASK_TYPES == frozenset({"like"}):
+        lines.append("Tâches : Like seulement")
     if RUN_TARGET:
         etat = "en cours" if RUN_ACTIVE else "terminée" if RUN_DONE >= RUN_TARGET else "arrêtée"
         lines.append(f"Automatisation : {etat} {RUN_DONE}/{RUN_TARGET}")
-    if all_accounts_connected():
+    if all_accounts_connected(connected):
         lines.append("Tous tes réseaux sont connectés sur cet appareil.")
     else:
         lines.append("Pour (re)connecter un réseau : 🔐 Authentification ci-dessous.")
     return lines
 
 
-async def _send_state_sync(controller: int) -> None:
+async def _send_state_sync(controller: int, *, connected: list[str] | None = None) -> None:
     """Synchronise silencieusement l'état complet : DemondraBot le stocke et répond seul ensuite."""
     try:
+        if connected is None:
+            connected = connected_accounts()
         await CLIENT.send_message(
-            controller, companion_state_payload(_account_rows(), _status_detail_lines()))
+            controller, companion_state_payload(_account_rows(connected), _status_detail_lines(connected)))
     except Exception as error:
         log.warning("Synchro d'état du compagnon impossible (%s)", type(error).__name__)
 
@@ -723,14 +775,13 @@ async def _run_auth(prof: dict, label: str, controller: int) -> None:
     if outcome not in AUTH_MESSAGES:
         outcome = "error"
     message = AUTH_MESSAGES[outcome].format(label=label, domain=key)
+    connected = None
     if outcome == "ok":
         connected = connected_accounts()
-        if key not in connected:
-            connected.append(key)
-        message += "\n" + networks_state(connected)
+        message += "\n" + networks_state([*connected, key])
     try:
-        if outcome == "ok":
-            await _send_state_sync(controller)
+        if connected is not None:
+            await _send_state_sync(controller, connected=connected)
         await _send_controller_notice(CLIENT, controller, message)
     except Exception as error:
         log.warning("Réponse d’authentification non envoyée (%s)", type(error).__name__)
@@ -774,16 +825,16 @@ async def _request_next_task(timeout: float = 20, exclude_labels=()):
     """Demande la tâche suivante au distributeur : Tasks -> réseau -> compte."""
     entity = DISTRIBUTOR_ENTITY or DISTRIBUTOR_ID
     if CLIENT is None or entity is None:
-        return [], [], []
-    return await test_navigation(CLIENT, entity, NETWORK, timeout=timeout, interval=1,
-                                 exclude_labels=exclude_labels)
+        return [], "", []
+    (_, _, tasks), account, candidates = await _navigate(CLIENT, entity, NETWORK, timeout, 1, exclude_labels)
+    return tasks, account, candidates
 
 
 async def _automation_loop(controller: int) -> None:
     """Boucle précise : exécute exactement RUN_TARGET tâches, puis met en pause."""
     global RUN_ACTIVE, PAUSED, AUTOMATION_TASK
-    labels = _rotation_labels()  # comptes locaux : borne le nombre de tours à vide
-    tried: list = []  # comptes détectés chez le distributeur déjà essayés ce cycle
+    empty_limit = max(2, len(_rotation_labels()))  # repli si aucun compte n'est détecté
+    tried: set[str] = set()
     empty_rounds = 0
     reason = "Aucune nouvelle tâche reçue chez le distributeur."
     try:
@@ -794,26 +845,27 @@ async def _automation_loop(controller: int) -> None:
                 break
             before = RUN_DONE
             try:
-                step1, step2, steps = await _request_next_task(exclude_labels=tuple(tried))
+                steps, chosen, candidates = await _request_next_task(exclude_labels=tried)
             except Exception as error:
                 log.warning("Demande de tâche suivante impossible (%s)", type(error).__name__)
-                step1, step2, steps = [], [], []
-            chosen = _next_rotation_label(step1, tried) or pick_account_label(
-                step2 or [], os.getenv("SMM_ACCOUNT_USERNAME", ""))
+                steps, chosen, candidates = [], "", []
             account_key = _account_key_for(_network_domain(), chosen or None)
             for step in steps or []:
                 if STOP_REQUESTED or (RUN_TARGET and RUN_DONE >= RUN_TARGET):
                     break
                 await on_message(step, account=account_key)
             if RUN_DONE > before:
-                empty_rounds = 0  # ce compte donne des tâches : on y reste
-                tried = []
-            else:
-                empty_rounds += 1
-                if chosen and chosen.casefold() not in {t.casefold() for t in tried}:
-                    tried.append(chosen)  # tour suivant : le compte détecté suivant
-                if empty_rounds >= max(2, len(labels)):
-                    break  # passage complet : plus aucune tâche pour les comptes existants
+                empty_rounds = 0
+                tried.clear()
+                continue
+            empty_rounds += 1
+            if chosen:
+                tried.add(chosen.casefold())
+            if candidates:
+                if all(label.casefold() in tried for label in candidates):
+                    break
+            elif empty_rounds >= empty_limit:
+                break
     finally:
         RUN_ACTIVE = False
         AUTOMATION_TASK = None
@@ -832,7 +884,7 @@ async def _automation_loop(controller: int) -> None:
 
 
 async def control(text: str, controller: int) -> None:
-    global PAUSED, RUN_TARGET, RUN_DONE, RUN_ACTIVE, STOP_REQUESTED, AUTOMATION_TASK
+    global PAUSED, RUN_TARGET, RUN_DONE, RUN_ACTIVE, STOP_REQUESTED, AUTOMATION_TASK, TASK_TYPES
     text = (text or "").strip()
     if text.startswith(SMM_AUTH_PREFIX):
         raw_label = text[len(SMM_AUTH_PREFIX):].strip()
@@ -848,12 +900,14 @@ async def control(text: str, controller: int) -> None:
     start_prefix = "DemondraBot · " + SMM_ACTIONS["start"] + " : "
     if text.startswith(start_prefix):
         raw = text[len(start_prefix):].strip()
-        if not raw.isdigit() or not 1 <= int(raw) <= 100:
+        match = re.fullmatch(r"(?:(follow|like|both):)?([0-9]{1,3})", raw)
+        if not match or not 1 <= int(match.group(2)) <= 100:
             await _send_controller_notice(
                 CLIENT, controller, "Entre un nombre entre 1 et 100 tâches, par exemple : "
                 f"DemondraBot · {SMM_ACTIONS['start']} : 3")
             return
-        count = int(raw)
+        task_types = match.group(1) or "both"  # ancien format sans type = les deux
+        count = int(match.group(2))
         if DRY_RUN:
             await _send_controller_notice(
                 CLIENT, controller,
@@ -866,6 +920,7 @@ async def control(text: str, controller: int) -> None:
         elif TASK_LOCK.locked():
             reply = "⏳ Une tâche est en cours. Relance ▶ Commencer l'automatisation dès qu'elle est terminée."
         else:
+            TASK_TYPES = frozenset({"follow", "like"} if task_types == "both" else {task_types})
             RUN_TARGET, RUN_DONE = count, 0
             RUN_ACTIVE = True
             STOP_REQUESTED = False
@@ -890,8 +945,10 @@ async def control(text: str, controller: int) -> None:
         STOP_REQUESTED = True
     mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
     state = "En pause" if PAUSED else "Écoute active"
+    connected = None
     if action == "status":
-        reply = networks_state(connected_accounts()) + "\n" + "\n".join(_status_detail_lines())
+        connected = connected_accounts()
+        reply = networks_state(connected) + "\n" + "\n".join(_status_detail_lines(connected))
     else:
         reply = f"📱 Telegram connecté · {state}\n{NETWORK.title()} · {mode}"
     if action == "stats":
@@ -910,11 +967,18 @@ async def control(text: str, controller: int) -> None:
         reply += "\nLes nouveaux messages sont ignorés. Une action déjà lancée peut se terminer."
     elif action == "disconnect":
         reply = "🔌 Compagnon arrêté. Session Telegram conservée sur cet appareil."
-    if action != "disconnect":
-        await _send_state_sync(controller)
+    elif action == "removeaccount":
+        reply = ("🗑 Compte local retiré de cet appareil : la session Telegram est supprimée.\n"
+                 "Relance python -m smm pour connecter un autre compte.")
+    if action not in ("disconnect", "removeaccount"):
+        await _send_state_sync(controller, connected=connected)
     await _send_controller_notice(CLIENT, controller, reply)
     if action == "disconnect":
         await CLIENT.disconnect()
+    elif action == "removeaccount":
+        await CLIENT.disconnect()
+        for session_file in (BASE / "smm_session.session", BASE / "smm_session.session-journal"):
+            session_file.unlink(missing_ok=True)
 
 
 async def listen(entity) -> None:
@@ -966,11 +1030,13 @@ async def listen(entity) -> None:
 
         log.info("Panneau SMM associé à @%s. Appuie sur « Mon statut » dans Telegram.",
                  getattr(peer, "username", None) or peer.id)
+        connected = None
         try:
-            await CLIENT.send_message(peer.id, networks_state())
+            connected = connected_accounts()
+            await CLIENT.send_message(peer.id, networks_state(connected))
         except Exception as error:
             log.warning("État des réseaux non transmis (%s)", type(error).__name__)
-        await _send_state_sync(peer.id)
+        await _send_state_sync(peer.id, connected=connected)
 
     @CLIENT.on(events.NewMessage(chats=entity, incoming=True))
     async def handler(event):
