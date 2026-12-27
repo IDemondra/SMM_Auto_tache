@@ -145,7 +145,7 @@ Pour retirer le compte enregistré, laisse le compagnon tourner et touche **Auto
 
 En lançant l’automatisation, le compagnon relève le pseudo du compte connecté dans le profil navigateur local. Ce même pseudo doit être enregistré chez [SMM Kingdom](https://t.me/SmmKingdomTasksBot). Si le distributeur attend déjà un compte, le compagnon reprend à cet écran. Pour un libellé personnalisé, renseigne `distributor_label` dans le profil ou utilise `SMM_ACCOUNT_USERNAME` pour épingler un compte.
 
-Pour tourner sur plusieurs comptes Instagram, ajoute dans `config.json` un profil par compte, avec un `account` et un `user_data_dir` distincts. Connecte chacun une fois via **Authentification** ou `python -m smm --login instagram.com:<account>`. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon.
+Pour tourner sur plusieurs comptes Instagram, ajoute-les au fur et à mesure, sans limite : bouton **➕ Ajouter un compte Instagram** dans DemondraBot, ou `python -m smm --login instagram.com:<pseudo>` dans le terminal. Le compagnon crée le profil (dossier `sessions/instagram-<pseudo>` et entrée dans `config.json`) et l’utilise ensuite dans la rotation. Connecte chaque compte une fois dans sa fenêtre. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon.
 
 Si SMM Kingdom annonce qu’un compte est en vérification 🟡 ou sans tâche, le compagnon tire au sort un des profils encore disponibles pour ce tour. Quand tous les profils ont été essayés, un nouveau tour commence avec la progression déjà acquise. La recherche continue jusqu’à l’objectif ou jusqu’à **⏹ Arrêter l’automatisation**.
 

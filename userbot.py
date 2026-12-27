@@ -1001,6 +1001,11 @@ async def _run_auth(prof: dict, label: str, controller: int) -> None:
         outcome = "error"
     if outcome not in AUTH_MESSAGES:
         outcome = "error"
+    if outcome == "ok":
+        detected = await automation.rename_generic_instagram_profile(prof, cfg=CFG, base=BASE)
+        if detected:
+            key = automation.profile_key(prof)
+            label = f"Instagram @{detected}" if domain == "instagram.com" else label
     message = AUTH_MESSAGES[outcome].format(label=label, domain=key)
     connected = None
     if outcome == "ok":
@@ -1018,6 +1023,11 @@ async def start_auth(domain: str, label: str, controller: int, account=None) -> 
     """Connexion manuelle sur CET appareil, déclenchée uniquement par le bot vérifié."""
     global AUTH_TASK
     prof = automation.find_login_profile(domain, CFG, account=account)
+    if not prof and domain == "instagram.com" and account:
+        try:
+            prof = automation.ensure_instagram_profile(account, cfg=CFG, base=BASE)
+        except Exception as error:
+            log.warning("Création du profil Instagram impossible (%s)", type(error).__name__)
     if not prof:
         await _send_controller_notice(
             CLIENT, controller, f"❌ Profil {label} introuvable dans la config de cet appareil.")

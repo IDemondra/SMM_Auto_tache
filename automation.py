@@ -409,6 +409,9 @@ async def manual_login(domain_arg: str, *, cfg: dict, base: Path) -> None:
     """Connexion manuelle dans une vraie fenêtre (PC) : la session du profil
     (cookies) est sauvegardée dans sessions/<réseau>/ et réutilisée par le bot."""
     prof = find_login_profile(domain_arg, cfg)
+    if not prof and ":" in domain_arg \
+            and domain_arg.split(":", 1)[0].lower().removeprefix("www.") == "instagram.com":
+        prof = ensure_instagram_profile(domain_arg.split(":", 1)[1], cfg=cfg, base=base)
     if not prof:
         domaines = ", ".join(p.get("domain", "?") for p in cfg.get("logins", [])) or "(aucun profil)"
         raise SystemExit(f"Aucun profil pour '{domain_arg}'. Profils configurés : {domaines}")
@@ -429,7 +432,9 @@ async def manual_login(domain_arg: str, *, cfg: dict, base: Path) -> None:
         print("résous le captcha éventuel, puis reviens ici.")
         await asyncio.to_thread(input, "Après connexion réussie, appuie sur Entrée pour sauvegarder la session… ")
         await ctx.close()
-        print(f"Session {prof['domain']} sauvegardée dans {data_dir}/")
+        detected = await rename_generic_instagram_profile(prof, cfg=cfg, base=base)
+        print(f"Session {prof['domain']} sauvegardée dans {data_dir}/"
+              + (f" Compte : @{detected}" if detected else ""))
 
 
 async def _submit_login(page, prof: dict, user: str, password: str) -> None:
@@ -625,6 +630,69 @@ async def instagram_username(prof: dict, *, cfg: dict, base: Path) -> str:
             return username if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_.]{1,30}", username) else ""
         finally:
             await ctx.close()
+
+
+def _save_config(cfg: dict, base: Path) -> None:
+    """Sauvegarde la config locale (sans secrets en mémoire) dans config.json."""
+    path = base / "config.json"
+    data = {key: value for key, value in cfg.items() if not key.startswith("_")}
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def ensure_instagram_profile(label: str | None = None, *, cfg: dict, base: Path) -> dict:
+    """Profil Instagram demandé, créé et sauvegardé s'il n'existe pas encore (sans limite de nombre)."""
+    wanted = (label or "").strip().lstrip("@")
+    prof = find_login_profile("instagram.com", cfg, account=wanted or None) if wanted else None
+    if prof is not None:
+        return prof
+    profs = profiles_for_domain("instagram.com", cfg)
+    template = next((p for p in profs if p.get("user_data_dir")), profs[0] if profs else None)
+    if template is None:
+        raise RuntimeError("Aucun profil Instagram modèle dans la configuration.")
+    if not wanted:
+        taken = {profile_account_id(p) for p in profs}
+        number = 2
+        while f"compte{number}" in taken or (base / f"sessions/instagram-compte{number}").exists():
+            number += 1
+        wanted = f"compte{number}"
+    folder = f"sessions/instagram-{wanted}"
+    existing_dirs = {p.get("user_data_dir") for p in cfg.get("logins", [])}
+    base_folder, suffix = folder, 2
+    while folder in existing_dirs:
+        folder = f"{base_folder}-{suffix}"
+        suffix += 1
+    prof = dict(template)
+    prof["account"] = wanted
+    prof["user_data_dir"] = folder
+    prof["cookies_file"] = f"{folder}_cookies.json"
+    env_base = re.sub(r"[^A-Z0-9]+", "_", wanted.upper()).strip("_") or "COMPTE"
+    prof["env_user"] = f"IG_{env_base}_USERNAME"
+    prof["env_pass"] = f"IG_{env_base}_PASSWORD"
+    prof.pop("distributor_label", None)
+    cfg.setdefault("logins", []).append(prof)
+    _save_config(cfg, base)
+    return prof
+
+
+async def rename_generic_instagram_profile(prof: dict, *, cfg: dict, base: Path) -> str:
+    """Renomme un profil compteN créé à la volée avec le pseudo réellement connecté."""
+    if _domain_core(prof.get("domain", "")) != "instagram" \
+            or not re.fullmatch(r"compte\d+", str(prof.get("account") or ""), re.I):
+        return ""
+    try:
+        detected = await instagram_username(prof, cfg=cfg, base=base)
+    except Exception:
+        return ""
+    if not detected or detected.casefold() == str(prof["account"]).casefold():
+        return ""
+    if any(other is not prof and profile_account_id(other) == detected.casefold()
+           for other in profiles_for_domain("instagram.com", cfg)):
+        return ""
+    prof["account"] = detected
+    _save_config(cfg, base)
+    return detected
 
 
 async def _dismiss_interstitial(page) -> None:
