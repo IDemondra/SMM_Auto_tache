@@ -54,10 +54,17 @@ class FakeClient:
                 buttons=[[SimpleNamespace(text="compte_x", url=None, data=None)],
                          [SimpleNamespace(text="Transfer VIP", url=None, data=None)],
                          [SimpleNamespace(text="Back", url=None, data=None)]]))
-        elif text == "compte_x":
-            self.messages.append(SimpleNamespace(
-                id=nid + 1, text="Task: Follow https://www.instagram.com/compte_x/",
-                out=False, buttons=[]))
+        elif text in ("compte_x", "✅Completed"):
+            task = FakeMsg(nid + 1, f"Task: Like https://www.instagram.com/p/compte_x-{nid}/",
+                           [[SimpleNamespace(text="✅Completed")]])
+            click = task.click
+
+            async def complete(index):
+                await click(index)
+                await self.send_message(entity, "✅Completed")
+
+            task.click = complete
+            self.messages.append(task)
 
     async def send_file(self, entity, file):
         self.files.append((entity, file))
@@ -83,7 +90,8 @@ async def simulate():
     smm.DISTRIBUTOR_ID = 424242
     smm.NETWORK = "instagram"
     os.environ.pop("SMM_ACCOUNT_USERNAME", None)
-    smm.CFG = {"inter_task_delay_max_seconds": 0, "logins": [{"domain": "instagram.com"}]}
+    smm.CFG = {"inter_task_delay_max_seconds": 0,
+               "logins": [{"domain": "instagram.com", "username": "compte_x"}]}
     os.environ["SMM_BOT_ID"] = "424242"
     assert smm._distributor_target() == "SmmKingdomTasksBot"
     print("[OK] cible distributeur : figée en dur sur @SmmKingdomTasksBot, .env ignoré")
@@ -163,7 +171,8 @@ async def simulate():
     assert len(reports) == avant
     print("[OK] messages sortants ignorés (anti-boucle)")
 
-    # Boucle précise : 2 tâches redemandées au distributeur, arrêt automatique à l'objectif
+    # Boucle précise : Completed déclenche la tâche suivante, arrêt à l'objectif.
+    smm.CLIENT = FakeClient()
     smm.PAUSED = False
     smm.PENDING_PROOF = {}
     avant_boucle = len(executed)
@@ -172,7 +181,10 @@ async def simulate():
     assert len(executed) == avant_boucle + 2, executed
     assert smm.RUN_DONE == 2 and smm.RUN_TARGET == 2 and smm.PAUSED
     assert any("2/2" in t for _, t in smm.CLIENT.sent), smm.CLIENT.sent
-    print("[OK] boucle précise : 2 tâches effectuées puis arrêt automatique à l'objectif")
+    assert [t for entity, t in smm.CLIENT.sent if entity == 424242][-5:] == [
+        "📝Tasks📝", "Instagram", "compte_x", "✅Completed", "✅Completed",
+    ]
+    print("[OK] boucle précise : 2 tâches validées à la suite puis arrêt à l'objectif")
     smm.PAUSED = False
 
     # Authentification locale relayée par DemondraBot : fenêtre simulée, aucun navigateur

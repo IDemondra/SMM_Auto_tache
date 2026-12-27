@@ -15,6 +15,7 @@ FILES = {
     "smm/smm.py": "smm.py",
     "smm/userbot.py": "userbot.py",
     "smm/automation.py": "automation.py",
+    "smm/comments.py": "comments.py",
     "smm/config.py": "config.py",
     "smm/messages.py": "messages.py",
     "smm/.env.example": ".env.example",

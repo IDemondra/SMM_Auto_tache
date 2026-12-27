@@ -11,6 +11,13 @@ SMM_ACTIONS = {"status": "📊 Mon statut", "start": "▶ Commencer l'automatisa
                "stats": "📈 Mes statistiques", "settings": "⚙️ Mes paramètres",
                "disconnect": "🔌 Arrêter la connexion locale",
                "removeaccount": "🗑 Retirer mon compte local"}
+SMM_TASK_TYPES = {
+    "follow": frozenset({"follow"}),
+    "like": frozenset({"like"}),
+    "both": frozenset({"follow", "like"}),
+    "comment": frozenset({"comment"}),
+    "all": frozenset({"follow", "like", "comment"}),
+}
 SMM_AUTH_NETWORKS = {"facebook.com": "Facebook", "instagram.com": "Instagram", "tiktok.com": "TikTok"}
 SMM_AUTH_PREFIX = "DemondraBot · 🔐 Connecter "
 SMM_STATE_PREFIX = "DemondraBot · 🔐 Réseaux connectés : "  # ancien format, toujours reconnu

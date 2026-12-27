@@ -14,6 +14,8 @@ from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlparse
 
+from . import comments
+
 
 URL_RE = re.compile(r"https?://[^\s<>\"']+")
 log = logging.getLogger("bot")
@@ -151,11 +153,67 @@ def _context_kw(cfg: dict) -> dict:
     )
 
 
-async def _action_button(page, labels: list) -> tuple:
+async def _profile_button(page, labels: list, username: str) -> tuple:
+    """Bouton du profil ciblé : visible, libellé exact, au-dessus des suggestions.
+
+    La section « Suggested for you » peut se charger dans le même conteneur
+    après le clic : la position relative au pseudo et à ce titre fait foi.
+    """
+    try:
+        found = await page.evaluate("""([username, labels]) => {
+            const norm = text => (text || '').replace(/\\s+/g, ' ').trim();
+            const wanted = norm(username).toLowerCase().replace(/^@/, '');
+            const visible = el => {
+                const rect = el.getBoundingClientRect();
+                const style = getComputedStyle(el);
+                return rect.width > 0 && rect.height > 0
+                    && style.display !== 'none' && style.visibility !== 'hidden';
+            };
+            const headings = [...document.querySelectorAll('h1, h2, span, a')]
+                .filter(el => visible(el)
+                    && norm(el.textContent).toLowerCase().replace(/^@/, '') === wanted)
+                .sort((a, b) => {
+                    const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+                    return ra.width * ra.height - rb.width * rb.height;
+                });
+            if (!headings.length) return null;
+            const headingRect = headings[0].getBoundingClientRect();
+            let suggestedTop = Infinity;
+            for (const el of document.querySelectorAll('*')) {
+                if (el.children.length === 0 && visible(el)
+                        && ['suggested for you', 'suggestions pour vous']
+                            .includes(norm(el.textContent).toLowerCase())) {
+                    suggestedTop = Math.min(suggestedTop, el.getBoundingClientRect().top);
+                }
+            }
+            const buttons = [...document.querySelectorAll('button, [role="button"]')];
+            for (let i = 0; i < buttons.length; i++) {
+                const el = buttons[i];
+                if (!visible(el)) continue;
+                const rect = el.getBoundingClientRect();
+                if (rect.top >= suggestedTop || rect.bottom <= headingRect.top) continue;
+                const text = norm(el.innerText || el.textContent).toLowerCase();
+                const label = labels.find(item => norm(item).toLowerCase() === text);
+                if (label) return [label, i];
+            }
+            return null;
+        }""", [username, labels])
+    except Exception:
+        return None, None
+    if not found:
+        return None, None
+    label, index = found
+    return page.locator('button, [role="button"]').nth(index), label
+
+
+async def _action_button(page, labels: list, *, profile_username: str | None = None) -> tuple:
     """Un seul bouton principal, hors listes de commentaires et suggestions."""
+    if profile_username is not None:
+        return await _profile_button(page, labels, profile_username)
+    scope = page
     match = (None, None)
     for label in labels:
-        buttons = page.get_by_role("button", name=str(label), exact=True)
+        buttons = scope.get_by_role("button", name=str(label), exact=True)
         for i in range(await buttons.count()):
             candidate = buttons.nth(i)
             if not await candidate.is_visible():
@@ -173,6 +231,72 @@ async def _action_button(page, labels: list) -> tuple:
     return match
 
 
+async def _wait_profile_button(page, labels: list, username: str) -> None:
+    """Attend le bouton du profil (SPA : rendu après le chargement initial)."""
+    try:
+        await page.wait_for_function("""([username, labels]) => {
+            const norm = text => (text || '').replace(/\\s+/g, ' ').trim();
+            const wanted = norm(username).toLowerCase().replace(/^@/, '');
+            const visible = el => {
+                const rect = el.getBoundingClientRect();
+                const style = getComputedStyle(el);
+                return rect.width > 0 && rect.height > 0
+                    && style.display !== 'none' && style.visibility !== 'hidden';
+            };
+            const headings = [...document.querySelectorAll('h1, h2, span, a')]
+                .filter(el => visible(el)
+                    && norm(el.textContent).toLowerCase().replace(/^@/, '') === wanted)
+                .sort((a, b) => {
+                    const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+                    return ra.width * ra.height - rb.width * rb.height;
+                });
+            if (!headings.length) return false;
+            const headingRect = headings[0].getBoundingClientRect();
+            let suggestedTop = Infinity;
+            for (const el of document.querySelectorAll('*')) {
+                if (el.children.length === 0 && visible(el)
+                        && ['suggested for you', 'suggestions pour vous']
+                            .includes(norm(el.textContent).toLowerCase())) {
+                    suggestedTop = Math.min(suggestedTop, el.getBoundingClientRect().top);
+                }
+            }
+            return [...document.querySelectorAll('button, [role="button"]')].some(el => {
+                if (!visible(el)) return false;
+                const rect = el.getBoundingClientRect();
+                if (rect.top >= suggestedTop || rect.bottom <= headingRect.top) return false;
+                return labels.some(item => norm(item).toLowerCase()
+                    === norm(el.innerText || el.textContent).toLowerCase());
+            });
+        }""", arg=[username, labels], polling=200, timeout=10000)
+    except Exception:
+        pass
+
+
+async def _wait_action_button(page, labels: list) -> None:
+    """Attend un bouton d'action visible hors commentaires (SPA Instagram)."""
+    try:
+        await page.wait_for_function("""(labels) => {
+            const norm = text => (text || '').replace(/\\s+/g, ' ').trim();
+            const visible = el => {
+                const rect = el.getBoundingClientRect();
+                const style = getComputedStyle(el);
+                return rect.width > 0 && rect.height > 0
+                    && style.display !== 'none' && style.visibility !== 'hidden';
+            };
+            return [...document.querySelectorAll('button, [role="button"]')].some(el => {
+                if (!visible(el)) return false;
+                if (el.closest('li, [role="listitem"], aside, [data-testid*="comment" i], [aria-label*="comment" i]'))
+                    return false;
+                const box = (el.querySelector('svg') || el).getBoundingClientRect();
+                if (box.width * box.height < 300) return false;
+                return labels.some(item => norm(item).toLowerCase()
+                    === norm(el.innerText || el.textContent).toLowerCase());
+            });
+        }""", arg=labels, polling=200, timeout=10000)
+    except Exception:
+        pass
+
+
 async def _run_step(page, step: dict) -> str | None:
     result = None
     if "wait" in step:
@@ -184,7 +308,14 @@ async def _run_step(page, step: dict) -> str | None:
     if "click_any_text" in step:
         expects = step.get("expect_any_text") or []
         labels = step["click_any_text"]
-        button, label = await _action_button(page, labels + expects)
+        profile_username = None
+        if "Follow" in labels and _matches_domain(web_host(page.url, secure=True), "instagram.com"):
+            profile_username = urlparse(page.url).path.strip("/")
+        if profile_username is not None:
+            await _wait_profile_button(page, labels + expects, profile_username)
+        else:
+            await _wait_action_button(page, labels + expects)
+        button, label = await _action_button(page, labels + expects, profile_username=profile_username)
         if button is None:
             raise RuntimeError(f"Aucun bouton principal trouvé pour {labels[0]}.")
         if label in expects:
@@ -193,7 +324,7 @@ async def _run_step(page, step: dict) -> str | None:
             await button.click(timeout=15000)
             if expects:
                 for _ in range(60):
-                    _, result = await _action_button(page, labels + expects)
+                    _, result = await _action_button(page, labels + expects, profile_username=profile_username)
                     if result in expects:
                         break
                     await page.wait_for_timeout(500)
@@ -447,6 +578,55 @@ def profile_session_cookie_names(prof: dict, base: Path) -> list:
     return [n for n in wanted if n in found]
 
 
+async def instagram_username(prof: dict, *, cfg: dict, base: Path) -> str:
+    """Lit uniquement le pseudo du compte actif sur la page d’édition du profil."""
+    if not profile_session_cookie_names(prof, base):
+        return ""
+    if "com.termux" in _chromium_path(cfg):
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
+    from playwright.async_api import TimeoutError as PlaywrightTimeout, async_playwright
+
+    data_dir = prof.get("user_data_dir")
+    async with async_playwright() as pw:
+        ctx = await _browser_type(pw, cfg).launch_persistent_context(
+            str(base / data_dir) if data_dir else "", **_launch_kw(cfg), **_context_kw(cfg))
+        try:
+            page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+            await _load_cookies(page, prof, base)
+            response = await page.goto("https://www.instagram.com/accounts/edit/",
+                                       wait_until="domcontentloaded", timeout=15000)
+            if (not response or not response.ok
+                    or web_host(page.url, secure=True) not in ("instagram.com", "www.instagram.com")
+                    or urlparse(page.url).path.rstrip("/") != "/accounts/edit"):
+                return ""
+            # Le champ n’est plus affiché sur certaines versions : PolarisViewer identifie le compte actif.
+            try:
+                handle = await page.wait_for_function(r"""() => {
+                    if (!/^\/accounts\/edit\/?$/.test(location.pathname)) return "";
+                    for (const script of document.querySelectorAll('script[type="application/json"]')) {
+                        if (!script.textContent.includes('"PolarisViewer"')) continue;
+                        let pending;
+                        try { pending = [JSON.parse(script.textContent)]; }
+                        catch { continue; }
+                        while (pending.length) {
+                            const node = pending.pop();
+                            if (!node || typeof node !== "object") continue;
+                            if (Array.isArray(node) && node[0] === "PolarisViewer" && node[2]?.data?.username)
+                                return node[2].data.username;
+                            for (const value of Object.values(node)) pending.push(value);
+                        }
+                    }
+                    const field = document.querySelector('input[name="username"]');
+                    return field?.form?.querySelector('input[type="password"]') ? "" : field?.value;
+                }""", polling=200, timeout=5000)
+            except PlaywrightTimeout:
+                return ""
+            username = await handle.json_value()
+            return username if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_.]{1,30}", username) else ""
+        finally:
+            await ctx.close()
+
+
 async def _dismiss_interstitial(page) -> None:
     """Ferme les boîtes qui bloquent la page (ex. mobile Instagram :
     « Save your login info? » -> Not now), sans rien valider d'autre."""
@@ -463,7 +643,7 @@ async def _dismiss_interstitial(page) -> None:
 
 
 async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
-                       proxy: str | None = None, route_handler=None) -> None:
+                       proxy: str | None = None, route_handler=None, comment_db: Path | None = None) -> None:
     """Exécute une tâche dans le navigateur. Un gestionnaire de routes impose une visite anonyme."""
     exe = _chromium_path(cfg)
     if "com.termux" in exe:  # Chromium Termux : pas de navigateurs téléchargés par Playwright
@@ -474,7 +654,11 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
     try:
         async with async_playwright() as pw:
             visit_only = route_handler is not None
-            prof = None if visit_only else login_profile_for(task["url"], cfg, account=task.get("account"))
+            account = task.get("account")
+            prof = None if visit_only else login_profile_for(task["url"], cfg, account=account)
+            comment_text = task.get("comment_text")
+            if comment_text is not None and (comment_db is None or prof is None or not comments.post_id(task["url"])):
+                raise RuntimeError("Aucun profil Instagram disponible pour cette publication.")
             launch_kw = _launch_kw(cfg, headless=bool(cfg.get("headless", True)), proxy=proxy)
             persistent = bool(prof and prof.get("user_data_dir"))
             if persistent:
@@ -495,7 +679,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     page = await context.new_page()
                 if prof:
                     await _load_cookies(page, prof, base)
-                login = {} if visit_only else cfg.get("login", {})
+                login = {} if visit_only or comment_text is not None else cfg.get("login", {})
                 host = web_host(task["url"], secure=True)
                 if login.get("enabled") and host and host == web_host(login["url"], secure=True):
                     user, password = os.getenv("SITE_USERNAME", ""), os.getenv("SITE_PASSWORD", "")
@@ -507,34 +691,37 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 response = await page.goto(task["url"], wait_until="domcontentloaded", timeout=60000)
                 if response and response.status >= 400:
                     raise RuntimeError(f"Page inaccessible (HTTP {response.status}).")
-                try:  # les pages SPA (Instagram…) affichent d'abord un écran de chargement
-                    await page.wait_for_load_state("networkidle", timeout=15000)
-                except Exception:
-                    pass
+                # Pas d'attente networkidle : Instagram charge en continu,
+                # le bouton d'action est attendu directement dans _run_step.
                 wait_s = task.get("wait_seconds")
                 await page.wait_for_timeout(
-                    int(wait_s if wait_s is not None else cfg.get("visit_wait_seconds", 5)) * 1000
+                    int(wait_s if wait_s is not None else cfg.get("visit_wait_seconds", 2)) * 1000
                 )
                 if prof:
-                    if login_profile_for(page.url, cfg) is not prof:
+                    if login_profile_for(page.url, cfg, account=account) is not prof:
                         raise RuntimeError("Redirection vers un domaine inattendu.")
-                    require = bool(task.get("auth_requested") or task.get("instruction_steps"))
-                    task["auth_done"] = await _do_auth(page, prof, task["url"], require=require)
-                    if login_profile_for(page.url, cfg) is not prof:
-                        raise RuntimeError("Redirection vers un domaine inattendu après connexion.")
+                    if comment_text is None:
+                        require = bool(task.get("auth_requested") or task.get("instruction_steps"))
+                        task["auth_done"] = await _do_auth(page, prof, task["url"], require=require)
+                        if login_profile_for(page.url, cfg, account=account) is not prof:
+                            raise RuntimeError("Redirection vers un domaine inattendu après connexion.")
                     task["session_cookies"] = await _session_cookie_names(page, prof)
-                if task.get("auth_requested") and not task.get("session_cookies"):
+                if (task.get("auth_requested") or comment_text is not None) and not task.get("session_cookies"):
                     raise RuntimeError("Connexion non confirmée : vérifie la session du réseau.")
                 if not visit_only:
                     await _dismiss_interstitial(page)
-                for txt in ([] if visit_only else cfg.get("generic_click_texts", [])):
-                    try:
-                        loc = page.get_by_text(str(txt), exact=False).first
-                        if await loc.count() > 0:
-                            await loc.click(timeout=5000)
-                    except Exception as e:  # un clic générique ne doit pas faire échouer la visite
-                        log.warning("Clic générique ignoré (%s)", type(e).__name__)
-                if not visit_only:
+                if comment_text is not None:
+                    await comments.publish(page, task["url"], comment_text, db=comment_db,
+                                           profile=profile_key(prof), allowed=task["comment_allowed"])
+                    task["comment_confirmed"] = True
+                elif not visit_only:
+                    for txt in cfg.get("generic_click_texts", []):
+                        try:
+                            loc = page.get_by_text(str(txt), exact=False).first
+                            if await loc.count() > 0:
+                                await loc.click(timeout=5000)
+                        except Exception as e:  # un clic générique ne doit pas faire échouer la visite
+                            log.warning("Clic générique ignoré (%s)", type(e).__name__)
                     steps = task.get("instruction_steps", []) + (task.get("scenario") or {}).get("steps", [])
                     for step in steps:
                         result = await _run_step(page, step)
@@ -542,7 +729,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                             task["requested"] = True
                 completed = True
             finally:
-                if page is not None and (not completed or cfg.get("screenshot_on_success", True)):
+                like_done = completed and str(task.get("instruction") or "").strip().lower() == "like"
+                if page is not None and not like_done and (not completed or cfg.get("screenshot_on_success", True)):
                     try:
                         screenshots.mkdir(exist_ok=True)
                         shot = screenshots / f"{int(time.time())}_{os.urandom(8).hex()}.png"
@@ -560,6 +748,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
 def action_label(task: dict) -> str:
     """Action réellement demandée par l'utilisateur (pas le type de lien)."""
     instr = (task.get("instruction") or "").lower()
+    if instr == "comment":
+        return "💬 Commentaire"
     if "follow" in instr or "suivre" in instr:
         return "➕ Follow"
     if "like" in instr or "j'aime" in instr:
@@ -582,7 +772,9 @@ def failure_reason(error: Exception) -> str:
 async def wait_between_tasks(last_finished: float | None, cfg: dict) -> None:
     if last_finished is None:
         return
-    maximum = min(120.0, max(0.0, float(cfg.get("inter_task_delay_max_seconds", 120))))
+    maximum = min(120.0, max(0.0, float(cfg.get("inter_task_delay_max_seconds", 0))))
+    if maximum == 0:
+        return
     remaining = random.uniform(0, maximum) - (time.monotonic() - last_finished)
     if remaining > 0:
         log.info("Pause de %.0f s avant la prochaine tâche", remaining)

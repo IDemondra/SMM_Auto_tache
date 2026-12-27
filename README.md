@@ -33,4 +33,14 @@ Sous Termux/Android, la vue mobile est détectée automatiquement (`"mobile": nu
 
 Pour retirer le compte enregistré, laisse le compagnon tourner et touche **Automatisation SMM → Retirer mon compte local**. Le bot revient à **Connecter mon Telegram**. Le terminal confirme la suppression de la session ; tu peux ensuite relancer `python -m smm` quand tu souhaites connecter un compte.
 
+## Automatisation Instagram
+
+En lançant l’automatisation, le compagnon relève le pseudo du compte connecté dans le profil navigateur local. Ce même pseudo doit être enregistré chez [SMM Kingdom](https://t.me/SmmKingdomTasksBot). Si le distributeur attend déjà un compte, le compagnon reprend à cet écran. Pour un libellé personnalisé, renseigne `distributor_label` dans le profil ou utilise `SMM_ACCOUNT_USERNAME` pour épingler un compte.
+
+Pour tourner sur plusieurs comptes Instagram, ajoute dans `config.json` un profil par compte, avec un `account` et un `user_data_dir` distincts. Connecte chacun une fois via **Authentification** ou `python -m smm --login instagram.com:<account>`. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon. Quand SMM Kingdom annonce qu’un compte n’a plus de tâches, le compagnon essaie le prochain profil connecté qui figure dans sa liste, sans oublier la progression déjà acquise.
+
+Pour un **Like**, le compagnon clique sur **✅Completed** après avoir vérifié l’action dans le navigateur. Pour **Follow the profile**, il envoie d’abord la capture et attend la confirmation de son enregistrement. Une tâche entre dans le bilan quand sa validation a été envoyée. Le compagnon attend la prochaine tâche du distributeur et l’enchaîne sans délai aléatoire par défaut. Le reçu de crédit ne déclenche aucune tâche.
+
+Pour publier des commentaires, choisis **💬 Commentaires Instagram** ou **Follow + Like + commentaires** au démarrage d’une boucle. Le compagnon reprend le texte fourni par SMM Kingdom. Il vérifie que le commentaire est visible après rechargement avant de le valider auprès du distributeur et garde une trace de la tentative par publication et profil. Si le texte ou la publication reste incertain, vérifie la tâche manuellement.
+
 Le compagnon démarre en mode réel. Pour repasser en lecture seule (détection et rapports, aucune exécution), pose `SMM_DRY_RUN=true` dans `.env` (ou `smm/.env` depuis son dossier parent) avant de le lancer. Garde privés ton `.env`, ton fichier de session Telegram et tes profils navigateur.
