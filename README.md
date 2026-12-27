@@ -37,7 +37,9 @@ Pour retirer le compte enregistré, laisse le compagnon tourner et touche **Auto
 
 En lançant l’automatisation, le compagnon relève le pseudo du compte connecté dans le profil navigateur local. Ce même pseudo doit être enregistré chez [SMM Kingdom](https://t.me/SmmKingdomTasksBot). Si le distributeur attend déjà un compte, le compagnon reprend à cet écran. Pour un libellé personnalisé, renseigne `distributor_label` dans le profil ou utilise `SMM_ACCOUNT_USERNAME` pour épingler un compte.
 
-Pour tourner sur plusieurs comptes Instagram, ajoute dans `config.json` un profil par compte, avec un `account` et un `user_data_dir` distincts. Connecte chacun une fois via **Authentification** ou `python -m smm --login instagram.com:<account>`. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon. Quand SMM Kingdom annonce qu’un compte n’a plus de tâches, le compagnon essaie le prochain profil connecté qui figure dans sa liste, sans oublier la progression déjà acquise.
+Pour tourner sur plusieurs comptes Instagram, ajoute dans `config.json` un profil par compte, avec un `account` et un `user_data_dir` distincts. Connecte chacun une fois via **Authentification** ou `python -m smm --login instagram.com:<account>`. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon.
+
+Si SMM Kingdom annonce qu’un compte est en vérification 🟡 ou sans tâche, le compagnon tire au sort un des profils encore disponibles pour ce tour. Quand tous les profils ont été essayés, un nouveau tour commence avec la progression déjà acquise. La recherche continue jusqu’à l’objectif ou jusqu’à **⏹ Arrêter l’automatisation**.
 
 Pour un **Like**, le compagnon clique sur **✅Completed** après avoir vérifié l’action dans le navigateur. Pour **Follow the profile**, il envoie d’abord la capture et attend la confirmation de son enregistrement. Une tâche entre dans le bilan quand sa validation a été envoyée. Le compagnon attend la prochaine tâche du distributeur et l’enchaîne sans délai aléatoire par défaut. Le reçu de crédit ne déclenche aucune tâche.
 

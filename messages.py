@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 
 
@@ -25,6 +26,19 @@ SMM_OFFLINE_PREFIX = "🔌 Arrêt du compagnon"
 SMM_REPORT_PREFIX = "DemondraBot · 📣 Rapport compagnon : "
 SMM_SYNC_PREFIX = "DemondraBot · 📊 État compagnon : "  # synchro silencieuse, rien à afficher
 log = logging.getLogger("bot")
+
+_ACCOUNT_REVIEW = re.compile(r"^\W*account\s+@?([a-z0-9_.-]+)\s+is\s+(?:on|under|in)\s+review\b", re.I)
+_NO_TASKS = re.compile(r"\bno (?:active |available )?tasks\b", re.I)
+
+
+def distributor_account_status(text: str, account: str = "") -> str | None:
+    """Reconnaît les réponses qui invitent à passer à un autre compte."""
+    review = _ACCOUNT_REVIEW.match(text)
+    if review and (not account or review[1].casefold() == account.strip().lstrip("@").casefold()):
+        return "review"
+    if _NO_TASKS.search(text):
+        return "empty"
+    return None
 
 
 def account_status_lines(rows, *, telegram_connected: bool = True) -> list[str]:

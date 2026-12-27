@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import random
 import re
 import sqlite3
 import sys
@@ -39,6 +40,7 @@ from .messages import (
     SMM_REPORT_PREFIX,
     account_status_lines,
     companion_state_payload,
+    distributor_account_status,
     send_report,
 )
 
@@ -84,7 +86,6 @@ COMPLETE_WORDS = ("complet", "complete", "completed")  # bouton vert du distribu
 SKIP_WORDS = ("skip", "passer", "ignorer")  # tâche d'un type non choisi : on passe à la suivante
 _FOLLOW_ACTION_RE = re.compile(r"\bAction\s*:\s*Follow the profile\b", re.I)
 _PROOF_SAVED_RE = re.compile(r"\bscreenshots? saved successfully\b", re.I)
-_NO_TASKS_RE = re.compile(r"\bno active tasks\b", re.I)
 _COMPLETION_RECEIPT_RE = re.compile(r"^\W*thank you for completing the task\s*:", re.I)
 TaskResult = Literal["next", "proof", "failed"]
 
@@ -142,7 +143,7 @@ def _flatten_buttons(msg) -> list:
 
 def extract_task_urls(msg) -> list:
     text = _message_text(msg) or getattr(msg, "caption", None) or ""
-    if _COMPLETION_RECEIPT_RE.match(text) or comments.standalone_text(msg):
+    if _COMPLETION_RECEIPT_RE.match(text) or distributor_account_status(text) or comments.standalone_text(msg):
         return []
     urls: list = []
     for e in getattr(msg, "entities", None) or []:
@@ -416,7 +417,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
                     _count_executed_task()
                 await report_owner(f"✅ Follow confirmé auprès du distributeur après la capture.\n{key[2]}")
                 return
-    if PAUSED or (RUN_ACTIVE and STOP_REQUESTED):
+    if PAUSED or STOP_REQUESTED:
         return  # preuve/Complet ci-dessus : fin d'une tâche déjà exécutée, toujours traités
     if not urls and AUTO_NAVIGATE and not RUN_ACTIVE and CLIENT is not None:
         if "choose social network" in text.casefold():
@@ -443,7 +444,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
         if LAST_TASK is None or msg.id > LAST_TASK[1]:
             LAST_TASK = (DISTRIBUTOR_ID, msg.id, urls[-1])
         async with TASK_LOCK:
-            if PAUSED or (RUN_ACTIVE and (STOP_REQUESTED or (RUN_TARGET and RUN_DONE >= RUN_TARGET))):
+            if PAUSED or STOP_REQUESTED or (RUN_ACTIVE and RUN_TARGET and RUN_DONE >= RUN_TARGET):
                 return
             for url in urls:
                 action = guess_action(text, url)
@@ -470,7 +471,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
                 if not db_new_task(msg.id, url, action, record=False):
                     continue
                 await automation.wait_between_tasks(LAST_FINISHED, CFG)
-                if PAUSED or (RUN_ACTIVE and STOP_REQUESTED):
+                if PAUSED or STOP_REQUESTED:
                     return
                 comment_text, validation_message = None, msg
                 if action == "comment":
@@ -503,11 +504,17 @@ async def send_and_wait(client, entity, text: str, timeout: float = 20, interval
     """Envoie un texte (= clic sur un bouton de réponse) et attend la réponse."""
     if DRY_RUN:
         raise RuntimeError("Envoi bloqué en lecture seule.")
+    if RUN_ACTIVE and (PAUSED or STOP_REQUESTED):
+        return []
     msgs = await client.get_messages(entity, limit=1)
+    if RUN_ACTIVE and (PAUSED or STOP_REQUESTED):
+        return []
     before = msgs[0].id if msgs else 0
     await client.send_message(entity, text)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if RUN_ACTIVE and (PAUSED or STOP_REQUESTED):
+            return []
         msgs = await client.get_messages(entity, limit=5)
         new = [m for m in msgs if getattr(m, "id", 0) > before and not getattr(m, "out", False)]
         if new:
@@ -627,7 +634,11 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
             return ([], [], queued), "", []
     step1, step2 = [], []
     current_network = None
-    if incoming and _is_account_prompt(incoming[0]):
+    latest_status = (distributor_account_status(_message_text(incoming[0]))
+                     if RUN_ACTIVE and previous_candidates and incoming else None)
+    if latest_status == "review":
+        current_network = domain
+    elif incoming and _is_account_prompt(incoming[0]):
         for msg in incoming:
             if not _is_account_prompt(msg):
                 if "choose social network" in _message_text(msg).casefold():
@@ -640,18 +651,19 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
         if current_network and current_network != domain:
             return (step1, step2, []), "", []
     else:
-        account_exhausted = bool(exclude_labels and incoming and _NO_TASKS_RE.search(_message_text(incoming[0])))
-        if not account_exhausted:
+        if latest_status != "empty":
             step1 = await test_click(client, entity, timeout, interval)
         if step1 and _is_account_prompt(step1[-1]):
             step1, step2 = [], step1
-        elif step1 or account_exhausted:
+        elif step1 or latest_status == "empty":
             step2 = await send_and_wait(client, entity, network.title(), timeout, interval)
             current_network = domain
 
     detected = _detected_distributor_accounts(step1, domain)
     buttons = next((labels for msg in reversed(step2) if (labels := _account_buttons(msg))), [])
     available = buttons or detected
+    if latest_status == "review" or (latest_status == "empty" and not step2):
+        available = list(previous_candidates)
     if not profiles and not detected and len(buttons) != 1:
         available = []
     if (not available and domain == current_network == "instagram.com"
@@ -660,11 +672,15 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
         available = list(previous_candidates)
         if not available and len(profiles) == 1:
             available = [label for label in profiles if _ACCOUNT_LABEL_RE.fullmatch(label)]
-    candidates = _matching_accounts(available, profiles, domain)
+    candidates = list({_account_label_key(label): label
+                       for label in _matching_accounts(available, profiles, domain)}.values())
     excluded = {_account_label_key(label) for label in exclude_labels}
-    account = next((label for label in candidates if _account_label_key(label) not in excluded), "")
+    remaining = [label for label in candidates if _account_label_key(label) not in excluded]
+    if latest_status == "review" and len(remaining) > 1:
+        remaining = [label for label in remaining if not distributor_account_status(_message_text(incoming[0]), label)]
+    account = (random.choice(remaining) if RUN_ACTIVE else remaining[0]) if remaining else ""
     step3 = []
-    if account and not STOP_REQUESTED:
+    if account and not (PAUSED or STOP_REQUESTED):
         SELECTED_ACCOUNT = profiles.get(_account_label_key(account)) or _account_key_for(domain, account)
         step3 = await send_and_wait(client, entity, account, timeout, interval)
     return (step1, step2, step3), account, candidates
@@ -1047,7 +1063,7 @@ async def _task_replies(entity, after: int, before_proof: int | None) -> list | 
             if extract_task_urls(msg):
                 tasks.append(msg)
             else:
-                no_tasks = no_tasks or bool(_NO_TASKS_RE.search(_message_text(msg)))
+                no_tasks = no_tasks or bool(distributor_account_status(_message_text(msg)))
                 await on_message(msg)
         if (tasks or no_tasks) and (before_proof is None or RUN_DONE > before_proof):
             return tasks
@@ -1058,9 +1074,10 @@ async def _task_replies(entity, after: int, before_proof: int | None) -> list | 
 
 async def _automation_loop(controller: int) -> None:
     """Boucle précise : RUN_TARGET tâches exactement, ou sans limite si RUN_TARGET vaut 0."""
-    global RUN_ACTIVE, PAUSED, AUTOMATION_TASK
+    from telethon.errors import FloodWaitError
+
+    global RUN_ACTIVE, PAUSED, AUTOMATION_TASK, SELECTED_ACCOUNT
     tried: set[str] = set()
-    empty_rounds = 0
     continuation = []
     last_account, last_candidates = "", []
     reason = "Aucune nouvelle tâche reçue chez le distributeur."
@@ -1075,13 +1092,11 @@ async def _automation_loop(controller: int) -> None:
             reason = ("Pseudo Instagram introuvable dans le profil local. "
                       "Vérifie la session avec python -m smm --login instagram.com, puis réessaie.")
             return
-        empty_limit = max(2, len(profiles))
         while RUN_ACTIVE and not STOP_REQUESTED and (not RUN_TARGET or RUN_DONE < RUN_TARGET):
             while PAUSED and RUN_ACTIVE and not STOP_REQUESTED:
                 await asyncio.sleep(0.5)
             if STOP_REQUESTED or not RUN_ACTIVE:
                 break
-            before = RUN_DONE
             if continuation:
                 prompts, steps, chosen, candidates = [], continuation, "", []
                 continuation = []
@@ -1089,15 +1104,30 @@ async def _automation_loop(controller: int) -> None:
                 try:
                     (_, prompts, steps), chosen, candidates = await _navigate(
                         CLIENT, entity, NETWORK, 20, 1, tried, profiles=profiles, previous_candidates=last_candidates)
+                except FloodWaitError as error:
+                    SELECTED_ACCOUNT = None
+                    log.info("Telegram demande une attente de %s s.", error.seconds)
+                    deadline = time.monotonic() + max(1, error.seconds)
+                    while RUN_ACTIVE and not STOP_REQUESTED and time.monotonic() < deadline:
+                        await asyncio.sleep(min(0.5, max(0, deadline - time.monotonic())))
+                    continue
                 except Exception as error:
+                    SELECTED_ACCOUNT = None
                     log.warning("Demande de tâche suivante impossible (%s)", type(error).__name__)
-                    prompts, steps, chosen, candidates = [], [], "", []
-            if domain == "instagram.com" and not chosen and any(_is_account_prompt(msg) for msg in prompts):
+                    await asyncio.sleep(2)
+                    continue
+            if domain == "instagram.com" and not candidates and any(_is_account_prompt(msg) for msg in prompts):
                 reason = ("Aucun pseudo Instagram du compagnon ne correspond à la liste de SMM Kingdom. "
                           "Vérifie que le compte connecté sur cet appareil y est enregistré.")
                 break
             if chosen:
                 last_account, last_candidates = chosen, candidates
+                unavailable = next((status for msg in steps
+                                    if (status := distributor_account_status(_message_text(msg), chosen))), None)
+                if unavailable:
+                    if unavailable == "review":
+                        log.info("Compte en vérification chez SMM Kingdom. Passage au compte suivant.")
+                    steps = []
             for step in steps or []:
                 if STOP_REQUESTED or (RUN_TARGET and RUN_DONE >= RUN_TARGET):
                     break
@@ -1118,39 +1148,31 @@ async def _automation_loop(controller: int) -> None:
                     PAUSED = True
                     reason = "Impossible de lire la réponse de SMM Kingdom après la dernière tâche."
                     return
-                if replies is None:
+                if replies is None and result == "proof" and RUN_DONE == before_step:
                     PAUSED = True
-                    if result == "proof" and RUN_DONE == before_step:
-                        reason = "SMM Kingdom n’a pas confirmé la capture du Follow dans le délai prévu."
-                    else:
-                        reason = "SMM Kingdom n’a pas envoyé de tâche suivante dans le délai prévu."
+                    reason = "SMM Kingdom n’a pas confirmé la capture du Follow dans le délai prévu."
                     return
-                continuation = replies
+                continuation = replies or []
                 if not continuation:
                     chosen, candidates = last_account, last_candidates
                 break
             if STOP_REQUESTED or (RUN_TARGET and RUN_DONE >= RUN_TARGET):
                 break
             if continuation:
-                empty_rounds = 0
-                if RUN_DONE > before:
-                    tried.clear()
                 continue
-            empty_rounds += 1
+            SELECTED_ACCOUNT = None
             if chosen:
                 tried.add(_account_label_key(chosen))
-            if candidates:
-                if all(_account_label_key(label) in tried for label in candidates):
-                    if domain == "instagram.com" and any(_is_account_prompt(msg) for msg in steps):
-                        reason = "SMM Kingdom n’a pas accepté le pseudo Instagram du profil local."
-                    else:
-                        reason = f"Aucune nouvelle tâche chez le distributeur. Comptes essayés : {len(tried)}."
-                    break
-            elif empty_rounds >= empty_limit:
-                break
+            candidates = candidates or last_candidates
+            if candidates and all(_account_label_key(label) in tried for label in candidates):
+                tried.clear()
+                log.info("Tour des comptes terminé. Nouveau tirage.")
+            elif not chosen:
+                await asyncio.sleep(1)
     finally:
         RUN_ACTIVE = False
         AUTOMATION_TASK = None
+        SELECTED_ACCOUNT = None
         if RUN_TARGET and RUN_DONE >= RUN_TARGET:
             PAUSED = True
             reason = "Objectif atteint."
@@ -1241,8 +1263,10 @@ async def control(text: str, controller: int) -> None:
         return
     if action in ("pause", "resume"):
         PAUSED = action == "pause"
+        if not PAUSED and not RUN_ACTIVE:
+            STOP_REQUESTED = False
     if action == "stop":
-        STOP_REQUESTED = True
+        PAUSED = STOP_REQUESTED = True
     mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
     state = "En pause" if PAUSED else "Écoute active"
     connected = None
