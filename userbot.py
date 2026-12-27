@@ -41,6 +41,7 @@ from .messages import (
     account_status_lines,
     companion_state_payload,
     distributor_account_status,
+    flagged_account,
     send_report,
 )
 
@@ -78,6 +79,8 @@ AUTOMATION_TASK = None
 SHUTDOWN_TASK: asyncio.Task[bool] | None = None
 DISTRIBUTOR_ENTITY = None
 SELECTED_ACCOUNT = None  # profil choisi chez le distributeur pour les tâches suivantes
+FLAGGED_ACCOUNTS: set[str] = set()  # comptes signalés (story/Pending VIP) à ignorer dans la boucle
+AUTO_FIX_SENT: set[tuple[str, int]] = set()
 VALIDATE_WORDS = ("done", "check", "complete", "completed", "verify", "submit", "finish",
                   "terminé", "valider", "fait")
 UPLOAD_WORDS = ("upload", "send", "screenshot", "capture", "envoyer", "upload screenshot",
@@ -366,6 +369,7 @@ def _account_key_for(domain: str | None, candidate: str | None = None) -> str | 
 
 async def on_message(msg, account=None) -> TaskResult | None:
     global LAST_FINISHED, LAST_TASK, SELECTED_ACCOUNT
+    await _process_flagged([msg])
     if getattr(msg, "out", False) or comments.standalone_text(msg):
         return  # nos propres envois (navigation) : pas une tâche
     text = _message_text(msg) or getattr(msg, "caption", None) or ""
@@ -584,6 +588,48 @@ async def _rotation_profiles(domain: str | None) -> dict[str, str]:
     return labels
 
 
+def _remember_flagged(messages) -> None:
+    """Mémorise les comptes signalés par le distributeur ; un /fix_<pseudo> sortant les débloque."""
+    for msg in sorted(messages or [], key=lambda item: getattr(item, "id", 0)):
+        text = _message_text(msg)
+        if getattr(msg, "out", False):
+            for pseudo in re.findall(r"/fix_([\w.\-]+)", text, re.I):
+                FLAGGED_ACCOUNTS.discard(pseudo.casefold())
+            continue
+        pseudo = flagged_account(text)
+        if pseudo:
+            FLAGGED_ACCOUNTS.add(pseudo)
+
+
+async def _process_flagged(messages) -> None:
+    ordered = sorted(messages or [], key=lambda item: getattr(item, "id", 0))
+    _remember_flagged(ordered)
+    active = {}
+    for msg in ordered:
+        text = _message_text(msg)
+        if getattr(msg, "out", False):
+            for pseudo in re.findall(r"/fix_([\w.\-]+)", text, re.I):
+                active.pop(pseudo.casefold(), None)
+        elif (pseudo := flagged_account(text)):
+            active[pseudo] = getattr(msg, "id", 0)
+    if not RUN_ACTIVE or DRY_RUN or CLIENT is None or not (DISTRIBUTOR_ENTITY or DISTRIBUTOR_ID):
+        return
+    for pseudo, message_id in active.items():
+        key = pseudo, message_id
+        if key in AUTO_FIX_SENT:
+            FLAGGED_ACCOUNTS.discard(pseudo)
+            continue
+        AUTO_FIX_SENT.add(key)
+        try:
+            await CLIENT.send_message(DISTRIBUTOR_ENTITY or DISTRIBUTOR_ID, f"/fix_{pseudo}")
+        except Exception as error:
+            AUTO_FIX_SENT.discard(key)
+            log.warning("Commande /fix_%s non envoyée (%s)", pseudo, type(error).__name__)
+            continue
+        FLAGGED_ACCOUNTS.discard(pseudo)
+        log.info("Warning compte traité avec /fix_%s", pseudo)
+
+
 def _detected_distributor_accounts(messages, domain: str) -> list[str]:
     """Comptes déjà enregistrés chez le distributeur pour ce réseau.
 
@@ -627,6 +673,7 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     if profiles is None:
         profiles = await _rotation_profiles(domain)
     recent = await client.get_messages(entity, limit=12)
+    await _process_flagged(recent)
     incoming = [msg for msg in recent if not getattr(msg, "out", False)]
     if RUN_ACTIVE and SELECTED_ACCOUNT and LAST_TASK:
         queued = [msg for msg in reversed(incoming) if msg.id > LAST_TASK[1] and extract_task_urls(msg)]
@@ -659,6 +706,7 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
             step2 = await send_and_wait(client, entity, network.title(), timeout, interval)
             current_network = domain
 
+    await _process_flagged(step1 + step2)
     detected = _detected_distributor_accounts(step1, domain)
     buttons = next((labels for msg in reversed(step2) if (labels := _account_buttons(msg))), [])
     available = buttons or detected
@@ -678,6 +726,7 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     remaining = [label for label in candidates if _account_label_key(label) not in excluded]
     if latest_status == "review" and len(remaining) > 1:
         remaining = [label for label in remaining if not distributor_account_status(_message_text(incoming[0]), label)]
+    remaining = [label for label in remaining if _account_label_key(label) not in FLAGGED_ACCOUNTS]
     account = (random.choice(remaining) if RUN_ACTIVE else remaining[0]) if remaining else ""
     step3 = []
     if account and not (PAUSED or STOP_REQUESTED):
@@ -1102,6 +1151,8 @@ async def _automation_loop(controller: int) -> None:
             reason = ("Pseudo Instagram introuvable dans le profil local. "
                       "Vérifie la session avec python -m smm --login instagram.com, puis réessaie.")
             return
+        FLAGGED_ACCOUNTS.clear()
+        AUTO_FIX_SENT.clear()
         while RUN_ACTIVE and not STOP_REQUESTED and (not RUN_TARGET or RUN_DONE < RUN_TARGET):
             while PAUSED and RUN_ACTIVE and not STOP_REQUESTED:
                 await asyncio.sleep(0.5)
@@ -1137,6 +1188,8 @@ async def _automation_loop(controller: int) -> None:
                 if unavailable:
                     if unavailable == "review":
                         log.info("Compte en vérification chez SMM Kingdom. Passage au compte suivant.")
+                    elif unavailable == "flagged":
+                        await _process_flagged(steps)
                     steps = []
             for step in steps or []:
                 if STOP_REQUESTED or (RUN_TARGET and RUN_DONE >= RUN_TARGET):
