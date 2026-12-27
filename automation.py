@@ -738,6 +738,14 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         task["screenshot"] = str(shot)
                     except Exception as e:
                         log.warning("Capture impossible (%s)", type(e).__name__)
+                if page is not None and completed and not visit_only:
+                    try:  # passage humain : un scroll aléatoire avant de quitter la page
+                        fraction = random.uniform(0.4, 1.0)
+                        await page.evaluate(
+                            f"window.scrollTo(0, document.documentElement.scrollHeight * {fraction:.3f})")
+                        await page.wait_for_timeout(random.randint(300, 800))
+                    except Exception as e:
+                        log.warning("Scroll final ignoré (%s)", type(e).__name__)
                 await closer.close()
     except ImportError as e:
         raise RuntimeError(

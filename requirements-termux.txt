@@ -1,4 +1,8 @@
-python-telegram-bot>=21.0
-# Playwright pour le Chromium de Termux.
-playwright-termux>=1.62.0
-telethon>=1.34
+# Paquets système à installer avec pkg : voir le README, section Sous Termux.
+python-telegram-bot>=21.0,<23
+telethon>=1.34,<2
+
+# Cette version fournit playwright.async_api. La version 2 utilise une autre API.
+playwright-termux==1.62.0
+# Termux fournit ce module natif via python-greenlet (voir le README).
+greenlet>=3.1.1
