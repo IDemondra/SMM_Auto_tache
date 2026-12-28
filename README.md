@@ -6,7 +6,7 @@ Le compagnon exécute les tâches sur l’appareil où tu lances `python -m smm`
 
 Décompresse l’archive et ouvre un terminal dans le dossier extrait. Utilise Python 3.10 ou une version plus récente.
 
-Les commandes ci-dessous partent du dossier extrait du ZIP, qui contient `requirements.txt`, `requirements-termux.txt` et le dossier `smm/`. Si tu travailles à la racine du dépôt de développement, préfixe le chemin des fichiers de dépendances par `smm/`. Après l’installation, `python -m smm` fonctionne aussi depuis le dossier `smm/`.
+Les commandes ci-dessous partent du dossier extrait du ZIP, qui contient `requirements.txt`, `requirements-termux.txt` et le dossier `smm/`. Si tu as cloné le compagnon seul, lance `python -m smm` dans le dossier qui contient `smm.py` et `__main__.py`, quel que soit son nom. Dans ce cas, enlève le préfixe `smm/` des chemins de configuration indiqués ci-dessous.
 
 ### Sur ordinateur
 
@@ -27,7 +27,7 @@ Mets à jour les paquets de base avant l’installation. Node.js et Chromium ont
 pkg update
 pkg upgrade
 pkg install x11-repo
-pkg install python python-pip python-ensurepip-wheels python-greenlet nodejs chromium termux-x11-nightly unzip
+pkg install python python-pip python-greenlet nodejs chromium termux-x11-nightly unzip
 ```
 
 Pour un ZIP téléchargé dans le dossier **Téléchargements**, autorise l’accès aux fichiers quand Android te le demande, puis extrais le compagnon dans le dossier privé de Termux.
@@ -39,11 +39,11 @@ unzip "$HOME/storage/downloads/smm-client.zip" -d "$HOME/smm-client"
 cd "$HOME/smm-client"
 ```
 
-Crée un environnement Python qui peut réutiliser le module natif `greenlet` installé avec `pkg`.
+Si tu as déjà le compagnon, ouvre son dossier (par exemple `cd ~/SMM_Auto_tache`). Si un environnement virtuel est actif, tape `deactivate` ou ouvre une nouvelle session Termux avant de continuer.
+
+Depuis le dossier qui contient `requirements-termux.txt`, installe les dépendances une seule fois dans le Python de Termux. Tous tes projets Termux partagent ces versions. Le module natif `greenlet` est déjà fourni par `pkg`.
 
 ```sh
-python -m venv --system-site-packages .venv-termux
-. .venv-termux/bin/activate
 python -m pip install -r requirements-termux.txt
 python -m pip check
 ```
@@ -52,7 +52,7 @@ Le compagnon utilise le Chromium et le Node.js installés par Termux. Le fichier
 
 #### Ouvrir Chromium et connecter Instagram
 
-Depuis le dossier du compagnon, dans le même terminal que l’environnement Python activé, démarre l’affichage. Si ton serveur Termux:X11 tourne déjà sur `:1`, exporte simplement `DISPLAY`.
+Depuis le dossier du compagnon, démarre l’affichage. Si ton serveur Termux:X11 tourne déjà sur `:1`, exporte simplement `DISPLAY`.
 
 ```sh
 termux-x11 :1 &
@@ -132,15 +132,14 @@ SMM_DRY_RUN=false python -m smm
 
 #### Relancer le compagnon sur Android
 
-Après l’installation ci-dessus, ouvre Termux et colle les trois lignes que DemondraBot fournit aussi avec `/start`.
+Ouvre Termux et lance le compagnon depuis son dossier. Si tu as cloné le dépôt dans `~/SMM_Auto_tache`, remplace la première ligne par `cd ~/SMM_Auto_tache`.
 
 ```sh
 cd ~/smm-client
-. .venv-termux/bin/activate
 python -m smm
 ```
 
-Laisse cette session Termux ouverte, puis renvoie `/start` à DemondraBot avec le même compte Telegram. La vue mobile est automatique avec `"mobile": null`. Si tu as choisi un autre dossier, adapte le chemin de la première ligne.
+Laisse cette session Termux ouverte, puis renvoie `/start` à DemondraBot avec le même compte Telegram. La vue mobile est automatique avec `"mobile": null`.
 
 En [veille profonde](https://developer.android.com/training/monitoring-device-state/doze-standby), Android peut couper le réseau ou suspendre Termux. Après 90 secondes sans confirmation, l’autorisation temporaire expire. Au réveil, relance le compagnon si nécessaire. Ton PIN déjà validé reste acquis tant que l’administrateur conserve ton accès.
 

@@ -3,6 +3,9 @@
 faux client Telegram. Lancer avec python -m smm.dev.simulation."""
 import asyncio
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -238,6 +241,20 @@ async def simulate():
 def main():
     configure_console()
     with tempfile.TemporaryDirectory() as td:
+        # Même structure qu’un dépôt cloné sous Termux, avec une entrée sans accès réseau.
+        folder = Path(td) / "SMM_Auto_tache"
+        folder.mkdir()
+        for name in ("__init__.py", "__main__.py", "smm.py", "automation.py", "comments.py"):
+            shutil.copyfile(Path(smm.__file__).with_name(name), folder / name)
+        (folder / "userbot.py").write_text("import sys\nasync def main(): print(*sys.argv[1:])\n", encoding="utf-8")
+        result = subprocess.run([sys.executable, "-E", "-m", "smm", "--login", "instagram.com"],
+                                cwd=folder, capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0, result.stderr[-500:]
+        assert result.stdout.strip() == "--login instagram.com"
+        subprocess.run([sys.executable, "-E", "-c", "from smm.automation import _launch_kw"],
+                       cwd=folder, check=True, timeout=10)
+        print("[OK] dossier renommé : lancement, arguments et import du test Chromium")
+
         smm.DB_PATH = Path(td) / "smm_sim.db"
         smm.db_init_seen()
         asyncio.run(simulate())
