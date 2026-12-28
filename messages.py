@@ -25,6 +25,10 @@ SMM_STATE_PREFIX = "DemondraBot · 🔐 Réseaux connectés : "  # ancien format
 SMM_OFFLINE_PREFIX = "🔌 Arrêt du compagnon"
 SMM_REPORT_PREFIX = "DemondraBot · 📣 Rapport compagnon : "
 SMM_SYNC_PREFIX = "DemondraBot · 📊 État compagnon : "  # synchro silencieuse, rien à afficher
+SMM_ACCESS_PREFIX = "smm1:"
+SMM_ACCESS_TTL = 90
+SMM_REVOKED = ("🔒 L’administrateur a retiré ton accès SMM. Ton compagnon ne peut plus exécuter de tâches.\n"
+               "Pour demander un nouvel accès, envoie /code.")
 log = logging.getLogger("bot")
 
 _ACCOUNT_REVIEW = re.compile(r"^\W*account\s+@?([a-z0-9_.-]+)\s+is\s+(?:on|under|in)\s+review\b", re.I)

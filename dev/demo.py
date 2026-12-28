@@ -61,6 +61,7 @@ async def main():
         smm.DB_PATH = Path(td) / "smm_demo.db"
         smm.db_init_seen()
         smm.CLIENT = DemoClient()
+        smm.ACCESS = SimpleNamespace(active=True)
         smm.DISTRIBUTOR_ID = 424242
         smm.NETWORK = "instagram"
         smm.CFG = {"inter_task_delay_max_seconds": 0, "logins": [{"domain": "instagram.com"}]}

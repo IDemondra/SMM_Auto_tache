@@ -30,6 +30,7 @@ from typing import Literal
 from urllib.parse import urlparse
 
 from . import automation, comments
+from .access import REVOKED, CompanionAccess
 from .config import configure_console, load_config, load_env
 from .messages import (
     SMM_ACTIONS,
@@ -38,6 +39,7 @@ from .messages import (
     SMM_AUTH_PREFIX,
     SMM_OFFLINE_PREFIX,
     SMM_REPORT_PREFIX,
+    SMM_REVOKED,
     account_status_lines,
     companion_state_payload,
     distributor_account_status,
@@ -52,6 +54,7 @@ CFG: dict = {}
 log = logging.getLogger("smm")
 
 CLIENT = None
+ACCESS: CompanionAccess | None = None
 DISTRIBUTOR_ID = None
 CONTROLLER_ID = None
 DEFAULT_CONTROLLER_ID = 9052862031  # Identifiant public du DemondraBot de cette installation.
@@ -211,7 +214,14 @@ def _button_index(msg, allowed) -> int | None:
     return matches[0] if len(matches) == 1 else None
 
 
+def _require_access() -> None:
+    # Au réveil de Termux, les travaux en cours peuvent reprendre avant le minuteur.
+    if ACCESS is None or not ACCESS.active:
+        raise asyncio.CancelledError
+
+
 async def _send_proof(msg, *, key=None) -> bool:
+    _require_access()
     if DRY_RUN or CLIENT is None:
         return False
     direct = key is not None
@@ -229,6 +239,7 @@ async def _send_proof(msg, *, key=None) -> bool:
         index = _button_index(msg, UPLOAD_WORDS)
         if index is not None:
             await msg.click(index)
+        _require_access()
         # L’accusé peut arriver pendant que Telethon attend encore la fin de l’envoi.
         COMPLETE_PENDING[key] = (time.monotonic() + 120, run)
         await CLIENT.send_file(DISTRIBUTOR_ID, shot)
@@ -244,10 +255,13 @@ async def _send_proof(msg, *, key=None) -> bool:
 
 
 async def execute_task(task: dict) -> None:
+    _require_access()
+    task["check_access"] = _require_access
     await automation.execute_task(task, cfg=CFG, base=BASE, screenshots=BASE / "screenshots", comment_db=DB_PATH)
 
 
 def _comment_allowed() -> bool:
+    _require_access()
     return RUN_ACTIVE and "comment" in TASK_TYPES and not (DRY_RUN or PAUSED or STOP_REQUESTED)
 
 
@@ -264,6 +278,7 @@ async def _comment_report(text: str, photo: str | None = None) -> None:
 async def execute_and_validate(msg, url: str, action: str, *, single: bool, account=None,
                                comment_text: str | None = None) -> TaskResult:
     """Termine l’action dans le navigateur avant d’envoyer sa validation au distributeur."""
+    _require_access()
     if DRY_RUN:
         raise RuntimeError("Exécution bloquée en lecture seule.")
     follow = action == "follow"
@@ -278,6 +293,7 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         await asyncio.wait_for(
             execute_task(task), timeout=float(CFG.get("task_timeout_seconds", 180)),
         )
+        _require_access()
         if action == "comment" and not task.get("comment_confirmed"):
             raise RuntimeError("Commentaire non confirmé. Vérifie la publication avant de continuer.")
     except Exception as error:
@@ -369,6 +385,7 @@ def _account_key_for(domain: str | None, candidate: str | None = None) -> str | 
 
 async def on_message(msg, account=None) -> TaskResult | None:
     global LAST_FINISHED, LAST_TASK, SELECTED_ACCOUNT
+    _require_access()
     await _process_flagged([msg])
     if getattr(msg, "out", False) or comments.standalone_text(msg):
         return  # nos propres envois (navigation) : pas une tâche
@@ -448,6 +465,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
         if LAST_TASK is None or msg.id > LAST_TASK[1]:
             LAST_TASK = (DISTRIBUTOR_ID, msg.id, urls[-1])
         async with TASK_LOCK:
+            _require_access()
             if PAUSED or STOP_REQUESTED or (RUN_ACTIVE and RUN_TARGET and RUN_DONE >= RUN_TARGET):
                 return
             for url in urls:
@@ -475,6 +493,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
                 if not db_new_task(msg.id, url, action, record=False):
                     continue
                 await automation.wait_between_tasks(LAST_FINISHED, CFG)
+                _require_access()
                 if PAUSED or STOP_REQUESTED:
                     return
                 comment_text, validation_message = None, msg
@@ -506,11 +525,13 @@ async def on_message(msg, account=None) -> TaskResult | None:
 
 async def send_and_wait(client, entity, text: str, timeout: float = 20, interval: float = 2) -> list:
     """Envoie un texte (= clic sur un bouton de réponse) et attend la réponse."""
+    _require_access()
     if DRY_RUN:
         raise RuntimeError("Envoi bloqué en lecture seule.")
     if RUN_ACTIVE and (PAUSED or STOP_REQUESTED):
         return []
     msgs = await client.get_messages(entity, limit=1)
+    _require_access()
     if RUN_ACTIVE and (PAUSED or STOP_REQUESTED):
         return []
     before = msgs[0].id if msgs else 0
@@ -619,6 +640,7 @@ async def _process_flagged(messages) -> None:
         if key in AUTO_FIX_SENT:
             FLAGGED_ACCOUNTS.discard(pseudo)
             continue
+        _require_access()
         AUTO_FIX_SENT.add(key)
         try:
             await CLIENT.send_message(DISTRIBUTOR_ENTITY or DISTRIBUTOR_ID, f"/fix_{pseudo}")
@@ -901,12 +923,6 @@ async def main(base: Path | None = None, *, legacy: bool = False) -> None:
                                      "Vérifie qu’aucun autre compagnon ne l’utilise.") from None
                 print("🗑 Session Telegram supprimée. Relance python -m smm pour te connecter.")
         else:
-            if CONTROLLER_ID and CLIENT.is_connected():
-                try:
-                    await CLIENT.send_message(
-                        CONTROLLER_ID, SMM_OFFLINE_PREFIX + ". Session conservée sur cet appareil.")
-                except Exception as error:
-                    log.warning("Arrêt du compagnon non signalé (%s)", type(error).__name__)
             await CLIENT.disconnect()
 
 
@@ -1140,6 +1156,7 @@ async def _automation_loop(controller: int) -> None:
     continuation = []
     last_account, last_candidates = "", []
     reason = "Aucune nouvelle tâche reçue chez le distributeur."
+    cancelled = False
     try:
         entity = DISTRIBUTOR_ENTITY or DISTRIBUTOR_ID
         if CLIENT is None or entity is None:
@@ -1158,6 +1175,7 @@ async def _automation_loop(controller: int) -> None:
                 await asyncio.sleep(0.5)
             if STOP_REQUESTED or not RUN_ACTIVE:
                 break
+            _require_access()
             if continuation:
                 prompts, steps, chosen, candidates = [], continuation, "", []
                 continuation = []
@@ -1232,6 +1250,9 @@ async def _automation_loop(controller: int) -> None:
                 log.info("Tour des comptes terminé. Nouveau tirage.")
             elif not chosen:
                 await asyncio.sleep(1)
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     finally:
         RUN_ACTIVE = False
         AUTOMATION_TASK = None
@@ -1243,7 +1264,7 @@ async def _automation_loop(controller: int) -> None:
             reason = "Arrêt demandé."
         progress = f"{RUN_DONE}/{RUN_TARGET}" if RUN_TARGET else str(RUN_DONE)
         final = f"🏁 Automatisation terminée : {progress} tâche(s) effectuée(s).\n{reason}"
-        if CLIENT is not None:
+        if CLIENT is not None and not cancelled:
             try:
                 await _send_controller_notice(CLIENT, controller, final)
             except Exception as error:
@@ -1254,6 +1275,7 @@ async def _automation_loop(controller: int) -> None:
 async def control(text: str, controller: int) -> None:
     global PAUSED, RUN_TARGET, RUN_DONE, RUN_ACTIVE, STOP_REQUESTED, AUTOMATION_TASK, TASK_TYPES
     global SHUTDOWN_TASK, SELECTED_ACCOUNT
+    _require_access()
     if SHUTDOWN_TASK is not None:
         return
     text = (text or "").strip()
@@ -1358,9 +1380,71 @@ async def control(text: str, controller: int) -> None:
 
 
 async def listen(entity) -> None:
-    global DISTRIBUTOR_ID, CONTROLLER_ID, DISTRIBUTOR_ENTITY
+    global ACCESS, DISTRIBUTOR_ID, CONTROLLER_ID, DISTRIBUTOR_ENTITY, PAUSED, STOP_REQUESTED, RUN_ACTIVE
+    from telethon import events
+
+    try:
+        peer = await resolve_controller(CLIENT, entity.id)
+    except RuntimeError as error:
+        raise SystemExit(f"Compagnon arrêté. {error}") from None
+    access = CompanionAccess(CLIENT, peer)
+    await access.open()
+    ACCESS = access
+    CONTROLLER_ID = peer.id
     DISTRIBUTOR_ID = entity.id
     DISTRIBUTOR_ENTITY = entity
+    PAUSED = STOP_REQUESTED = False
+    handlers = set()
+
+    @CLIENT.on(events.NewMessage(chats=peer, from_users=peer, incoming=True, forwards=False))
+    async def handle_control(event):
+        text = (event.raw_text or "").strip()
+        if text == SMM_REVOKED:
+            access.revoked.set()
+            return
+        if not access.active or SHUTDOWN_TASK is not None:
+            return
+        handlers.add(asyncio.current_task())
+        try:
+            await control(text, peer.id)
+        finally:
+            handlers.discard(asyncio.current_task())
+        if text == "DemondraBot · " + SMM_ACTIONS["status"]:
+            try:
+                await event.message.delete()
+            except Exception as error:
+                log.warning("Message-relais Mon statut non supprimé (%s)", type(error).__name__)
+
+    session = asyncio.create_task(_run_session(entity, access, handlers))
+    monitor = asyncio.create_task(access.watch())
+    revoked = asyncio.create_task(access.revoked.wait())
+    try:
+        await asyncio.wait((session, monitor, revoked), return_when=asyncio.FIRST_COMPLETED)
+        if access.revoked.is_set():
+            raise SystemExit(REVOKED)
+        if monitor.done():
+            raise SystemExit(monitor.result())
+        await session
+    finally:
+        # Les tâches créées hors des gestionnaires Telethon survivent à sa déconnexion.
+        PAUSED = STOP_REQUESTED = True
+        RUN_ACTIVE = False
+        ACCESS = None
+        access.deadline = 0
+        tasks = [t for t in (monitor, revoked, session, AUTOMATION_TASK, AUTH_TASK, *handlers) if t is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        PENDING_PROOF.clear()
+        COMPLETE_PENDING.clear()
+        if SHUTDOWN_TASK is None:
+            await access.close()
+        CONTROLLER_ID = None
+
+
+async def _run_session(entity, access: CompanionAccess, handlers: set) -> None:
+    from telethon import events
+
     if "--test-nav" in sys.argv:
         print("🧪 TEST NAVIGATION : Tasks -> choix du réseau -> étape suivante…")
         step1, step2, step3 = await test_navigation(CLIENT, entity, NETWORK)
@@ -1386,42 +1470,22 @@ async def listen(entity) -> None:
             print("⏰ Aucune réponse du distributeur dans le délai imparti.")
         return
 
-    from telethon import events
-
-    try:
-        peer = await resolve_controller(CLIENT, DISTRIBUTOR_ID)
-    except RuntimeError as error:
-        log.warning("Commandes SMM indisponibles : %s Ouvre @DemondraBot puis relance le compagnon.", error)
-    else:
-        CONTROLLER_ID = peer.id
-
-        @CLIENT.on(events.NewMessage(chats=peer, from_users=peer, incoming=True, forwards=False))
-        async def handle_control(event):
-            await control(event.raw_text, peer.id)
-            if (event.raw_text or "").strip() == "DemondraBot · " + SMM_ACTIONS["status"]:
-                try:  # accusé-relais invisible : on le retire après traitement
-                    await event.message.delete()
-                except Exception as error:
-                    log.warning("Message-relais Mon statut non supprimé (%s)", type(error).__name__)
-
-        log.info("Panneau SMM associé à @%s. Appuie sur « Mon statut » dans Telegram.",
-                 getattr(peer, "username", None) or peer.id)
-        connected = None
-        try:
-            connected = connected_accounts()
-            await CLIENT.send_message(peer.id, networks_state(connected))
-        except Exception as error:
-            log.warning("État des réseaux non transmis (%s)", type(error).__name__)
-        await _send_state_sync(peer.id, connected=connected)
+    log.info("Compagnon connecté. Envoie /start à @DemondraBot.")
+    await _send_state_sync(access.peer.id)
 
     @CLIENT.on(events.NewMessage(chats=entity, incoming=True))
     async def handler(event):
-        if not RUN_ACTIVE or not extract_task_urls(event.message):
-            await on_message(event.message)
+        if access.active and SHUTDOWN_TASK is None and (not RUN_ACTIVE or not extract_task_urls(event.message)):
+            handlers.add(asyncio.current_task())
+            try:
+                await on_message(event.message)
+            finally:
+                handlers.discard(asyncio.current_task())
 
     log.info("Écoute SMM — dry_run=%s auto_navigate=%s réseau=%s",
              DRY_RUN, AUTO_NAVIGATE, NETWORK)
-    await CLIENT.run_until_disconnected()
+    # Conserver la connexion pour signaler la fermeture avant la déconnexion de main().
+    await asyncio.shield(CLIENT.disconnected)
 
 
 if __name__ == "__main__":

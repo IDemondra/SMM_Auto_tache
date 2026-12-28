@@ -13,6 +13,7 @@ FILES = {
     "smm/__init__.py": "__init__.py",
     "smm/__main__.py": "__main__.py",
     "smm/smm.py": "smm.py",
+    "smm/access.py": "access.py",
     "smm/userbot.py": "userbot.py",
     "smm/automation.py": "automation.py",
     "smm/comments.py": "comments.py",

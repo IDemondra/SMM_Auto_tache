@@ -778,6 +778,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     raise RuntimeError("Connexion non confirmée : vérifie la session du réseau.")
                 if not visit_only:
                     await _dismiss_interstitial(page)
+                check_access = task.get("check_access")
                 if comment_text is not None:
                     await comments.publish(page, task["url"], comment_text, db=comment_db,
                                            profile=profile_key(prof), allowed=task["comment_allowed"])
@@ -787,11 +788,15 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         try:
                             loc = page.get_by_text(str(txt), exact=False).first
                             if await loc.count() > 0:
+                                if check_access:
+                                    check_access()
                                 await loc.click(timeout=5000)
                         except Exception as e:  # un clic générique ne doit pas faire échouer la visite
                             log.warning("Clic générique ignoré (%s)", type(e).__name__)
                     steps = task.get("instruction_steps", []) + (task.get("scenario") or {}).get("steps", [])
                     for step in steps:
+                        if check_access:
+                            check_access()
                         result = await _run_step(page, step)
                         if result in ("Requested", "Demandé", "Demande envoyée"):
                             task["requested"] = True

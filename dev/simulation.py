@@ -87,6 +87,7 @@ async def simulate():
     smm.report_owner = fake_report
     smm.execute_task = fake_execute
     smm.CLIENT = FakeClient()
+    smm.ACCESS = SimpleNamespace(active=True)
     smm.DISTRIBUTOR_ID = 424242
     smm.NETWORK = "instagram"
     os.environ.pop("SMM_ACCOUNT_USERNAME", None)

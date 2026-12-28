@@ -1,6 +1,6 @@
 # Compagnon SMM
 
-Le compagnon tourne sur l’appareil où tu l’installes. Tu peux ensuite le piloter depuis DemondraBot avec le même compte Telegram sur ton téléphone.
+Le compagnon exécute les tâches sur l’appareil où tu lances `python -m smm`. Utilise le compte Telegram autorisé par ton PIN. Tu peux piloter cette console depuis un autre appareil connecté au même compte. Un seul compagnon peut tourner à la fois pour ce compte.
 
 ## Installation
 
@@ -118,7 +118,7 @@ asyncio.run(verifier())
 PY
 ```
 
-Après avoir demandé ton PIN à DemondraBot et connecté Instagram, lance le compagnon en lecture seule et vérifie **📊 Mon statut**.
+Après avoir validé ton PIN dans DemondraBot et connecté Instagram, lance le compagnon en lecture seule et vérifie **📊 Mon statut**.
 
 ```sh
 SMM_DRY_RUN=true python -m smm
@@ -130,14 +130,32 @@ SMM_DRY_RUN=true python -m smm
 SMM_DRY_RUN=false python -m smm
 ```
 
-À chaque nouvelle console Termux, reviens dans le dossier du compagnon et réactive l’environnement avec `. .venv-termux/bin/activate`. La vue mobile est automatique sous Termux avec `"mobile": null` dans la configuration.
+#### Relancer le compagnon sur Android
+
+Après l’installation ci-dessus, ouvre Termux et colle les trois lignes que DemondraBot fournit aussi avec `/start`.
+
+```sh
+cd ~/smm-client
+. .venv-termux/bin/activate
+python -m smm
+```
+
+Laisse cette session Termux ouverte, puis renvoie `/start` à DemondraBot avec le même compte Telegram. La vue mobile est automatique avec `"mobile": null`. Si tu as choisi un autre dossier, adapte le chemin de la première ligne.
+
+En [veille profonde](https://developer.android.com/training/monitoring-device-state/doze-standby), Android peut couper le réseau ou suspendre Termux. Après 90 secondes sans confirmation, l’autorisation temporaire expire. Au réveil, relance le compagnon si nécessaire. Ton PIN déjà validé reste acquis tant que l’administrateur conserve ton accès.
 
 ## Connexion
 
 1. Aucun `.env` à remplir : les identifiants d’application Telegram sont intégrés au code. Copie `.env.example` vers `.env` uniquement si tu veux régler une variable facultative (`SMM_DRY_RUN`, `SMM_ACCOUNT_USERNAME`…).
 2. Dans ton chat privé avec [DemondraBot](https://t.me/DemondraBot), envoie `/start`, demande un PIN, puis saisis les huit chiffres reçus.
 3. Lance `python -m smm`. À la première connexion, saisis ton numéro et le code Telegram dans le terminal du compagnon. La session est réutilisée aux lancements suivants.
-4. Dans DemondraBot, ouvre **Mon statut** pour vérifier la connexion, puis **Authentification** pour connecter un réseau social sur ton appareil.
+4. Laisse le terminal ouvert et renvoie `/start` dans DemondraBot. Ouvre **Mon statut** pour vérifier la connexion, puis **Authentification** pour connecter un réseau social sur ton appareil.
+
+Si le compagnon est hors ligne, `/start` te rappelle la commande à lancer. Vérifie que la console utilise bien le compte qui a validé le PIN. Chaque installation garde sa session Telegram et ses profils de navigateur en local. Pour un autre compte Telegram, utilise un dossier séparé, extrait du ZIP d’origine.
+
+Le compagnon attend l’accord de DemondraBot avant d’écouter les tâches. Il vérifie ensuite ton accès toutes les 30 secondes, sans message dans la conversation. Si le bot ne répond plus pendant 90 secondes, le compagnon s’arrête. Vérifie ta connexion et relance-le une fois le bot disponible. Si une ancienne console s’est fermée brutalement, attends au maximum 90 secondes avant de relancer.
+
+Si l’administrateur retire ton accès, DemondraBot t’envoie un message privé et le compagnon interrompt ses travaux. Pour revenir, demande un nouveau PIN avec `/code`. Ta session Telegram reste sur ton appareil.
 
 Pour retirer le compte enregistré, laisse le compagnon tourner et touche **Automatisation SMM → Retirer mon compte local**. Le bot revient à **Connecter mon Telegram**. Le terminal confirme la suppression de la session ; tu peux ensuite relancer `python -m smm` quand tu souhaites connecter un compte.
 
