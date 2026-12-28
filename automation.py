@@ -802,8 +802,9 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                             task["requested"] = True
                 completed = True
             finally:
-                like_done = completed and str(task.get("instruction") or "").strip().lower() == "like"
-                if page is not None and not like_done and (not completed or cfg.get("screenshot_on_success", True)):
+                action = str(task.get("instruction") or "").strip().lower()
+                capture = not completed or (action != "like" and cfg.get("screenshot_on_success", True))
+                if page is not None and action != "comment" and comment_text is None and capture:
                     try:
                         screenshots.mkdir(exist_ok=True)
                         shot = screenshots / f"{int(time.time())}_{os.urandom(8).hex()}.png"

@@ -63,6 +63,20 @@ def distributor_account_status(text: str, account: str = "") -> str | None:
     return None
 
 
+def automation_summary(counts: dict[str, int], target: int, reason: str) -> str:
+    total = sum(counts.values())
+    progress = f"{total}/{target}" if target else str(total)
+    labels = {"comment": "commentaire", "like": "like", "follow": "follow"}
+    if counts.get("visit"):
+        labels["visit"] = "visite"
+    details = []
+    for action, label in labels.items():
+        count = counts.get(action, 0)
+        details.append(f"{count} {label}{'s' if count > 1 else ''}")
+    return (f"🏁 Automatisation terminée\nTotal des tâches effectuées · {progress}\n"
+            f"{', '.join(details)}\n{reason}")
+
+
 def account_status_lines(rows, *, telegram_connected: bool = True) -> list[str]:
     """Bloc « Comptes connectés » depuis des lignes (libellé, connecté), multi-comptes inclus."""
     lines = ["👤 Comptes connectés",
@@ -103,12 +117,15 @@ def validate_companion_state(data) -> dict | None:
         if not isinstance(line, str) or len(line) > 300:
             return None
         detail.append(line.strip())
-    return {"telegram": data["telegram"], "accounts": accounts, "detail": detail}
+    running = data.get("running", False)
+    if not isinstance(running, bool):
+        return None
+    return {"telegram": data["telegram"], "accounts": accounts, "detail": detail, "running": running}
 
 
-def companion_state_payload(accounts, detail_lines, *, telegram_connected: bool = True) -> str:
+def companion_state_payload(accounts, detail_lines, *, telegram_connected: bool = True, running: bool = False) -> str:
     """Message de synchro silencieuse : comptes (clé, libellé, connecté) + lignes de détail."""
-    data = {"telegram": bool(telegram_connected),
+    data = {"telegram": bool(telegram_connected), "running": running,
             "accounts": [{"key": key, "label": label, "connected": bool(connected)}
                          for key, label, connected in accounts],
             "detail": list(detail_lines)}

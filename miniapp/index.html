@@ -17,9 +17,7 @@
   button:active { opacity:.7 }
   [data-action=status], [data-action=start] { background:var(--tg-theme-button-color,#146697); color:var(--tg-theme-button-text-color,white);
                          text-align:center; border-radius:12px }
-  [data-action=start] { margin-top:10px }
-  section { display:flex; gap:10px; margin:10px 0 18px }
-  section button { background:var(--tg-theme-secondary-bg-color,#edf3f7); text-align:center; border-radius:12px }
+  [data-action=start] { margin:10px 0 18px }
   footer button { border-bottom:1px solid var(--tg-theme-section-separator-color,#d6dfe6) }
   [data-action=disconnect] { color:var(--tg-theme-destructive-text-color,#ad2939); margin-top:16px; font-weight:500 }
   output { display:block; margin-top:14px }
@@ -32,11 +30,6 @@
   <p>Ton appareil répond directement dans cette conversation Telegram.</p>
   <button data-action="status">Vérifier ma connexion</button>
   <button data-action="start">Commencer l'automatisation</button>
-  <section>
-    <button data-action="pause">Suspendre</button>
-    <button data-action="resume">Reprendre</button>
-    <button data-action="stop">Arrêter</button>
-  </section>
   <footer>
     <button data-action="stats">Mes statistiques</button>
     <button data-action="settings">Mes paramètres</button>

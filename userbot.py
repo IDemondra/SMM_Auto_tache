@@ -23,6 +23,7 @@ import re
 import sqlite3
 import sys
 import time
+from collections import Counter
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,6 +42,7 @@ from .messages import (
     SMM_REPORT_PREFIX,
     SMM_REVOKED,
     account_status_lines,
+    automation_summary,
     companion_state_payload,
     distributor_account_status,
     flagged_account,
@@ -76,6 +78,7 @@ AUTO_NAVIGATE = False
 PAUSED = False
 RUN_TARGET = 0  # nombre de tâches demandé avec ▶ Commencer l'automatisation
 RUN_DONE = 0  # tâches prises en charge pendant la boucle en cours
+RUN_COUNTS: Counter[str] = Counter()
 RUN_ACTIVE = False
 STOP_REQUESTED = False
 AUTOMATION_TASK = None
@@ -338,18 +341,19 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
                    else "Aucun bouton de validation identifié.")
         await notify(f"⚠️ [SMM] {message}\n{url}", photo=shot)
         return "failed"
-    _count_executed_task()
-    label = "Commentaire publié" if action == "comment" else f"{action} effectué"
-    await notify(f"✅ [SMM] {label}\n{url}\nValidation envoyée au distributeur.", photo=shot)
+    _count_executed_task(action)
+    if action != "comment":
+        await report_owner(f"✅ [SMM] {action} effectué\n{url}\nValidation envoyée au distributeur.", photo=shot)
     return "next"
 
 
-def _count_executed_task() -> None:
+def _count_executed_task(action: str) -> None:
     """Comptabilise une tâche de la boucle ; l'objectif atteint met en pause."""
     global RUN_DONE, PAUSED
     if not RUN_ACTIVE:
         return
-    RUN_DONE += 1
+    RUN_COUNTS[action] += 1
+    RUN_DONE = sum(RUN_COUNTS.values())
     if RUN_TARGET and RUN_DONE >= RUN_TARGET:
         PAUSED = True
 
@@ -435,7 +439,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
                     await report_owner(f"⚠️ Confirmation non envoyée après la capture.\n{key[2]}")
                     return
                 if run is not None and run is AUTOMATION_TASK:
-                    _count_executed_task()
+                    _count_executed_task("follow")
                 await report_owner(f"✅ Follow confirmé auprès du distributeur après la capture.\n{key[2]}")
                 return
     if PAUSED or STOP_REQUESTED:
@@ -1040,8 +1044,9 @@ async def _send_state_sync(controller: int, *, connected: list[str] | None = Non
     try:
         if connected is None:
             connected = connected_accounts()
-        await CLIENT.send_message(
-            controller, companion_state_payload(_account_rows(connected), _status_detail_lines(connected)))
+        payload = companion_state_payload(_account_rows(connected), _status_detail_lines(connected),
+                                          running=RUN_ACTIVE and not STOP_REQUESTED)
+        await CLIENT.send_message(controller, payload)
     except Exception as error:
         log.warning("Synchro d'état du compagnon impossible (%s)", type(error).__name__)
 
@@ -1262,14 +1267,14 @@ async def _automation_loop(controller: int) -> None:
             reason = "Objectif atteint."
         elif STOP_REQUESTED:
             reason = "Arrêt demandé."
-        progress = f"{RUN_DONE}/{RUN_TARGET}" if RUN_TARGET else str(RUN_DONE)
-        final = f"🏁 Automatisation terminée : {progress} tâche(s) effectuée(s).\n{reason}"
+        final = automation_summary(RUN_COUNTS, RUN_TARGET, reason)
         if CLIENT is not None and not cancelled:
+            # Le bot construit le clavier du bilan avec le dernier état reçu.
+            await _send_state_sync(controller)
             try:
                 await _send_controller_notice(CLIENT, controller, final)
             except Exception as error:
                 log.warning("Bilan d'automatisation non envoyé (%s)", type(error).__name__)
-            await _send_state_sync(controller)
 
 
 async def control(text: str, controller: int) -> None:
@@ -1319,6 +1324,7 @@ async def control(text: str, controller: int) -> None:
         else:
             TASK_TYPES = SMM_TASK_TYPES[task_types]
             RUN_TARGET, RUN_DONE = count, 0
+            RUN_COUNTS.clear()
             SELECTED_ACCOUNT = None
             RUN_ACTIVE = True
             STOP_REQUESTED = False
@@ -1351,7 +1357,12 @@ async def control(text: str, controller: int) -> None:
         if not PAUSED and not RUN_ACTIVE:
             STOP_REQUESTED = False
     if action == "stop":
-        PAUSED = STOP_REQUESTED = True
+        if RUN_ACTIVE:
+            PAUSED = STOP_REQUESTED = True
+            return  # La boucle envoie le bilan avec le nombre définitif de tâches.
+        await _send_state_sync(controller)
+        await _send_controller_notice(CLIENT, controller, "Aucune automatisation en cours.")
+        return
     mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
     state = "En pause" if PAUSED else "Écoute active"
     connected = None
@@ -1370,9 +1381,6 @@ async def control(text: str, controller: int) -> None:
                   f"Commentaire : {counts.get('comment', 0)} · Visite : {counts.get('visit', 0)}")
     elif action == "settings":
         reply += f"\nNavigation automatique : {'oui' if AUTO_NAVIGATE else 'non'}\nRéglages dans le fichier .env local."
-    elif action == "stop":
-        progress = f"{RUN_DONE}/{RUN_TARGET}" if RUN_TARGET else str(RUN_DONE)
-        reply += f"\nArrêt demandé : {progress} tâche(s). La tâche en cours peut se terminer."
     elif action == "pause":
         reply += "\nLes nouveaux messages sont ignorés. Une action déjà lancée peut se terminer."
     await _send_state_sync(controller, connected=connected)
