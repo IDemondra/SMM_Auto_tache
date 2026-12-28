@@ -211,7 +211,9 @@ Si SMM Kingdom annonce qu’un compte est en vérification 🟡 ou sans tâche, 
 
 Pendant l’automatisation, **⏹ Stop** remplace **🤖 Automatisation SMM** dans le clavier Telegram. Une tâche déjà lancée peut se terminer. Le bilan indique le total réalisé sur l’objectif, ou le total seul en mode illimité, puis le nombre de commentaires, de likes et de follows. Le bouton de démarrage revient avec le bilan.
 
-Si le bouton **Like** ou **Follow**, le champ de commentaire ou le bouton **Publier** est introuvable avant l’action, le compagnon clique sur **Skip** dans SMM Kingdom. Si ce bouton manque, il cherche la tâche suivante sans valider ni compter celle qu’il vient de passer. Si un clic a déjà eu lieu et que son résultat est incertain, la série s’arrête pour éviter un doublon.
+Si Instagram indique qu’une publication ou un profil est indisponible (HTTP 404 ou 410, ou message reconnu en français ou en anglais), le compagnon clique sur **Skip** sans attendre le bouton d’action. Il fait de même si le bouton **Like** ou **Follow**, le champ de commentaire ou le bouton **Publier** reste introuvable. Si **Skip** manque, il cherche la tâche suivante. Une tâche ignorée ne compte pas dans le bilan.
+
+Si Instagram redirige vers la connexion ou une vérification, la série s’arrête pour te laisser vérifier le compte. Elle s’arrête aussi si le résultat d’un clic est incertain, afin d’éviter un doublon.
 
 Pour un **Like**, le compagnon clique sur **✅Completed** après avoir vérifié l’action dans le navigateur. Pour **Follow the profile**, il envoie d’abord la capture et attend la confirmation de son enregistrement. Une tâche entre dans le bilan quand sa validation a été envoyée. Le compagnon attend la prochaine tâche du distributeur et l’enchaîne sans délai aléatoire par défaut. Le reçu de crédit ne déclenche aucune tâche.
 

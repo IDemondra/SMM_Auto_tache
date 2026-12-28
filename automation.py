@@ -789,6 +789,23 @@ class TaskBrowser:
                 await self.close()
 
 
+_INSTAGRAM_UNAVAILABLE = re.compile(
+    r"^(?:(?:Sorry,? )?This (?:page|post|content|profile|reel) "
+    r"(?:isn['’]t available|is unavailable|is no longer available)"
+    r"|(?:Désolé,? )?(?:Cette (?:page|publication)|Ce (?:contenu|profil|reel)) "
+    r"(?:n['’]est (?:malheureusement )?(?:pas|plus) disponible|est indisponible))[.!]?$", re.I)
+
+
+def _instagram_target(url: str, action: str) -> str | None:
+    if action in ("like", "comment"):
+        return comments.post_id(url)
+    if action == "follow":
+        username = urlparse(url).path.strip("/")
+        if re.fullmatch(r"[A-Za-z0-9_.]{1,30}", username):
+            return username.lower()
+    return None
+
+
 async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                        proxy: str | None = None, route_handler=None, comment_db: Path | None = None,
                        browser: TaskBrowser | None = None) -> None:
@@ -806,6 +823,10 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
               and _matches_domain(web_host(task["url"], secure=True), "instagram.com"))
     if series and (not prof or profile_key(prof) != account or account not in browser._users):
         raise RuntimeError("Le compte Instagram demandé ne correspond pas à un profil de la série.")
+    action = str(task.get("instruction") or "").strip().lower()
+    # Un scénario personnalisé peut avoir déjà effectué une autre action.
+    can_skip = series and not (task.get("scenario") or {}).get("steps")
+    target = _instagram_target(task["url"], action) if can_skip else None
     keep = bool(series and prof.get("user_data_dir"))
     browser = browser or TaskBrowser({})
     try:
@@ -822,8 +843,10 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     await _submit_login(page, login, user, password)
                     await page.wait_for_timeout(2000)
                 response = await page.goto(task["url"], wait_until="domcontentloaded", timeout=60000)
-                if response and response.status >= 400:
-                    raise RuntimeError(f"Page inaccessible (HTTP {response.status}).")
+                status = response.status if response else 0
+                missing = status in (404, 410) and target is not None
+                if status >= 400 and not missing:
+                    raise RuntimeError(f"Page inaccessible (HTTP {status}).")
                 # Les actions SMM attendent déjà le bouton ou l’éditeur sur la nouvelle page.
                 wait_s = task.get("wait_seconds")
                 if wait_s is not None or not (keep and (task.get("instruction_steps") or comment_text)):
@@ -833,7 +856,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 if prof:
                     if login_profile_for(page.url, cfg, account=account) is not prof:
                         raise RuntimeError("Redirection vers un domaine inattendu.")
-                    if comment_text is None and (not keep or prof.get("username_selector")):
+                    if not missing and comment_text is None and (not keep or prof.get("username_selector")):
                         require = bool(task.get("auth_requested") or task.get("instruction_steps"))
                         task["auth_done"] = await _do_auth(page, prof, task["url"], require=require)
                         if login_profile_for(page.url, cfg, account=account) is not prof:
@@ -843,6 +866,14 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     raise RuntimeError("Connexion non confirmée : vérifie la session du réseau.")
                 if keep:
                     await browser.check_user(prof)
+                if target:
+                    if _instagram_target(page.url, action) != target:
+                        raise RuntimeError("Redirection Instagram : vérifie la connexion et le lien de la tâche.")
+                    # Instagram peut afficher une erreur avec un statut 200 et des suggestions.
+                    if missing or await page.get_by_role("heading", name=_INSTAGRAM_UNAVAILABLE).first.is_visible():
+                        task["skip_reason"] = (f"Page Instagram indisponible (HTTP {status})." if missing
+                                               else "Instagram indique que cette page est indisponible.")
+                        return
                 if not visit_only:
                     await _dismiss_interstitial(page)
                 check_access = task.get("check_access")
@@ -869,12 +900,10 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                             task["requested"] = True
                 completed = True
             except (MissingActionButton, comments.CommentUnavailable) as error:
-                # Un scénario personnalisé peut avoir déjà effectué une autre action.
-                if not series or (task.get("scenario") or {}).get("steps"):
+                if not can_skip:
                     raise
                 task["skip_reason"] = str(error)
             finally:
-                action = str(task.get("instruction") or "").strip().lower()
                 capture = not task.get("skip_reason") and (
                     not completed or (action != "like" and cfg.get("screenshot_on_success", True)))
                 if page is not None and action != "comment" and comment_text is None and capture:
