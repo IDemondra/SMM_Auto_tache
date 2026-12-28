@@ -297,6 +297,10 @@ async def _wait_action_button(page, labels: list) -> None:
         pass
 
 
+class MissingActionButton(RuntimeError):
+    """Aucun bouton principal identifiable avant le clic."""
+
+
 async def _run_step(page, step: dict) -> str | None:
     result = None
     if "wait" in step:
@@ -317,7 +321,7 @@ async def _run_step(page, step: dict) -> str | None:
             await _wait_action_button(page, labels + expects)
         button, label = await _action_button(page, labels + expects, profile_username=profile_username)
         if button is None:
-            raise RuntimeError(f"Aucun bouton principal trouvé pour {labels[0]}.")
+            raise MissingActionButton(f"Aucun bouton principal trouvé pour {labels[0]}.")
         if label in expects:
             result = label
         else:
@@ -864,9 +868,15 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         if result in ("Requested", "Demandé", "Demande envoyée"):
                             task["requested"] = True
                 completed = True
+            except (MissingActionButton, comments.CommentUnavailable) as error:
+                # Un scénario personnalisé peut avoir déjà effectué une autre action.
+                if not series or (task.get("scenario") or {}).get("steps"):
+                    raise
+                task["skip_reason"] = str(error)
             finally:
                 action = str(task.get("instruction") or "").strip().lower()
-                capture = not completed or (action != "like" and cfg.get("screenshot_on_success", True))
+                capture = not task.get("skip_reason") and (
+                    not completed or (action != "like" and cfg.get("screenshot_on_success", True)))
                 if page is not None and action != "comment" and comment_text is None and capture:
                     try:
                         screenshots.mkdir(exist_ok=True)

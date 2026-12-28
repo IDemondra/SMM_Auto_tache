@@ -24,6 +24,10 @@ _EDITOR = (
 _PUBLISH = re.compile(r"^(post|publier)$", re.I)
 
 
+class CommentUnavailable(RuntimeError):
+    """L’éditeur ou le bouton manque avant toute tentative de publication."""
+
+
 def message_text(message) -> str:
     return getattr(message, "raw_text", None) or getattr(message, "text", None) or ""
 
@@ -115,6 +119,7 @@ def _reserve(db, profile: str, media: str, url: str) -> bool:
 async def publish(page, url: str, text: str, *, db, profile: str, allowed) -> None:
     """Soumet une fois et confirme la présence du commentaire après rechargement."""
     from playwright.async_api import Error as PlaywrightError
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
 
     media = post_id(url)
     if not media or post_id(page.url) != media or not _valid_text(text):
@@ -127,12 +132,16 @@ async def publish(page, url: str, text: str, *, db, profile: str, allowed) -> No
         if await visible_comment.count():
             raise RuntimeError("Ce commentaire est déjà visible sur la publication.")
         await editor.fill(text, timeout=5000)
+    except PlaywrightTimeout as error:
+        raise CommentUnavailable("Zone de commentaire indisponible.") from error
     except PlaywrightError as error:
         raise RuntimeError("La zone de commentaire Instagram est inaccessible ou ambiguë.") from error
 
     publish_button = editor.locator("xpath=ancestor::form[1]").get_by_role("button", name=_PUBLISH)
     try:
         await publish_button.wait_for(state="visible", timeout=5000)
+    except PlaywrightTimeout as error:
+        raise CommentUnavailable("Bouton Publier introuvable.") from error
     except PlaywrightError as error:
         raise RuntimeError("Le bouton de publication du commentaire est introuvable ou ambigu.") from error
 

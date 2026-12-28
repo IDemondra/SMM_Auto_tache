@@ -93,11 +93,11 @@ VALIDATE_WORDS = ("done", "check", "complete", "completed", "verify", "submit", 
 UPLOAD_WORDS = ("upload", "send", "screenshot", "capture", "envoyer", "upload screenshot",
                 "send screenshot", "envoyer une capture")
 COMPLETE_WORDS = ("complet", "complete", "completed")  # bouton vert du distributeur après la preuve
-SKIP_WORDS = ("skip", "passer", "ignorer")  # tâche d'un type non choisi : on passe à la suivante
+SKIP_WORDS = ("skip", "passer", "ignorer")
 _FOLLOW_ACTION_RE = re.compile(r"\bAction\s*:\s*Follow the profile\b", re.I)
 _PROOF_SAVED_RE = re.compile(r"\bscreenshots? saved successfully\b", re.I)
 _COMPLETION_RECEIPT_RE = re.compile(r"^\W*thank you for completing the task\s*:", re.I)
-TaskResult = Literal["next", "proof", "failed"]
+TaskResult = Literal["next", "proof", "skip", "failed"]
 
 
 def _now() -> str:
@@ -218,6 +218,27 @@ def _button_index(msg, allowed) -> int | None:
     return matches[0] if len(matches) == 1 else None
 
 
+async def _skip_task(msg, action: str, alternate=None) -> TaskResult | None:
+    """La tâche est déjà réservée en base. Le clavier peut accompagner le texte du commentaire."""
+    _require_access()
+    if PAUSED or STOP_REQUESTED:
+        return None
+    index = _button_index(msg, SKIP_WORDS)
+    if index is None and alternate is not None and alternate is not msg:
+        msg = alternate
+        index = _button_index(msg, SKIP_WORDS)
+    if index is None:
+        log.info("Tâche %s ignorée : aucun bouton Skip unique, reprise au menu.", action)
+        return None
+    try:
+        await msg.click(index)
+    except Exception as error:
+        log.warning("Skip non cliqué (%s)", type(error).__name__)
+        return "failed"
+    log.info("Tâche %s ignorée : Skip envoyé.", action)
+    return "skip"
+
+
 def _require_access() -> None:
     # Au réveil de Termux, les travaux en cours peuvent reprendre avant le minuteur.
     if ACCESS is None or not ACCESS.active:
@@ -299,6 +320,9 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
             execute_task(task), timeout=float(CFG.get("task_timeout_seconds", 180)),
         )
         _require_access()
+        if task.get("skip_reason"):
+            log.info("Action %s indisponible : %s", action, task["skip_reason"])
+            return "skip"
         if action == "comment" and not task.get("comment_confirmed"):
             raise RuntimeError("Commentaire non confirmé. Vérifie la publication avant de continuer.")
     except Exception as error:
@@ -481,18 +505,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
                 if action in SMM_TASK_TYPES["all"] and action not in TASK_TYPES:
                     if not db_new_skip(msg.id, url, action):
                         return
-                    index = _button_index(msg, SKIP_WORDS)
-                    if index is None:
-                        log.info("Tâche %s ignorée (choix %s), aucun bouton Skip", action,
-                                 "/".join(sorted(TASK_TYPES)))
-                        return "failed"
-                    try:
-                        await msg.click(index)
-                    except Exception as error:
-                        log.warning("Skip non cliqué (%s)", type(error).__name__)
-                        return "failed"
-                    log.info("Tâche %s ignorée (choix %s) : Skip cliqué", action, "/".join(sorted(TASK_TYPES)))
-                    return "next"
+                    return await _skip_task(msg, action)
                 if RUN_ACTIVE and len(urls) != 1:
                     await report_owner("⚠️ [SMM] Plusieurs liens dans la même tâche : traitement manuel nécessaire.")
                     return "failed"
@@ -502,7 +515,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
                 _require_access()
                 if PAUSED or STOP_REQUESTED:
                     return
-                comment_text, validation_message = None, msg
+                comment_text, validation_message, text_message = None, msg, msg
                 if action == "comment":
                     if not comments.post_id(url) or getattr(msg, "fwd_from", None):
                         await _comment_report("💬 Commentaire à traiter manuellement dans SMM Kingdom.")
@@ -525,6 +538,8 @@ async def on_message(msg, account=None) -> TaskResult | None:
                         validation_message, url, action, single=len(urls) == 1,
                         account=account or _account_key_for(_domain_for_url(url)), comment_text=comment_text)
                     LAST_FINISHED = time.monotonic()
+                    if result == "skip":
+                        return await _skip_task(msg, action, text_message)
                     if len(urls) == 1:
                         return result
 
