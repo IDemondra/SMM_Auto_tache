@@ -52,6 +52,10 @@ class CompanionAccess:
     async def open(self) -> None:
         started = _clock()
         status = await self._check("open", CHECK_TIMEOUT)
+        if status is None:
+            await asyncio.sleep(1)
+            started = _clock()
+            status = await self._check("open", CHECK_TIMEOUT)
         if status == "busy":
             raise SystemExit(f"Un autre compagnon est actif sur ce compte. Ferme-le ou attends {SMM_ACCESS_TTL} secondes.")
         if status in ("revoked", "denied"):
