@@ -88,6 +88,7 @@ DISTRIBUTOR_ENTITY = None
 SELECTED_ACCOUNT = None  # profil choisi chez le distributeur pour les tâches suivantes
 FLAGGED_ACCOUNTS: set[str] = set()  # comptes signalés (story/Pending VIP) à ignorer dans la boucle
 AUTO_FIX_SENT: set[tuple[str, int]] = set()
+FLAGGED_REPORTED: set[tuple[str, int]] = set()  # warnings déjà rapportés au bot (anti-doublon d'historique)
 VALIDATE_WORDS = ("done", "check", "complete", "completed", "verify", "submit", "finish",
                   "terminé", "valider", "fait")
 UPLOAD_WORDS = ("upload", "send", "screenshot", "capture", "envoyer", "upload screenshot",
@@ -719,10 +720,15 @@ async def _process_flagged(messages) -> None:
             for pseudo in re.findall(r"/fix_([\w.\-]+)", text, re.I):
                 active.pop(pseudo.casefold(), None)
         elif (pseudo := flagged_account(text)):
-            active[pseudo] = getattr(msg, "id", 0)
+            active[pseudo] = (getattr(msg, "id", 0), text)
+    for pseudo, (message_id, text) in active.items():
+        key = pseudo, message_id
+        if key not in FLAGGED_REPORTED:
+            FLAGGED_REPORTED.add(key)
+            await report_owner(f"⚠️ [SMM] Compte signalé par SMM Kingdom : @{pseudo}\n{text.strip()}")
     if not RUN_ACTIVE or DRY_RUN or CLIENT is None or not (DISTRIBUTOR_ENTITY or DISTRIBUTOR_ID):
         return
-    for pseudo, message_id in active.items():
+    for pseudo, (message_id, _text) in active.items():
         key = pseudo, message_id
         if key in AUTO_FIX_SENT:
             FLAGGED_ACCOUNTS.discard(pseudo)

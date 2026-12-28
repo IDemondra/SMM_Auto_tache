@@ -791,10 +791,10 @@ class TaskBrowser:
 
 
 _INSTAGRAM_UNAVAILABLE = re.compile(
-    r"^(?:(?:Sorry,? )?This (?:page|post|content|profile|reel) "
+    r"^(?:(?:Sorry,? )?(?:This )?(?:page|post|content|profile|reel) "
     r"(?:isn['’]t available|is unavailable|is no longer available)"
     r"|(?:Désolé,? )?(?:Cette (?:page|publication)|Ce (?:contenu|profil|reel)) "
-    r"(?:n['’]est (?:malheureusement )?(?:pas|plus) disponible|est indisponible))[.!]?$", re.I)
+    r"(?:n['’]est (?:malheureusement )?(?:pas|plus) disponible|est indisponible))[.!]?", re.I)
 
 
 def _instagram_target(url: str, action: str) -> str | None:
@@ -873,13 +873,23 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 if keep or verify_follow:
                     await browser.check_user(prof)
                 if target:
-                    if _instagram_target(page.url, action) != target:
-                        raise RuntimeError("Redirection Instagram : vérifie la connexion et le lien de la tâche.")
-                    # Instagram peut afficher une erreur avec un statut 200 et des suggestions.
-                    if missing or await page.get_by_role("heading", name=_INSTAGRAM_UNAVAILABLE).first.is_visible():
-                        task["skip_reason"] = (f"Page Instagram indisponible (HTTP {status})." if missing
-                                               else "Instagram indique que cette page est indisponible.")
+                    # Instagram peut servir une page indisponible (404/410 ou erreur 200)
+                    # sous une autre URL : l’indisponibilité prime sur la redirection.
+                    if missing:
+                        task["skip_reason"] = f"Page Instagram indisponible (HTTP {status})."
                         return
+                    if await page.get_by_role("heading", name=_INSTAGRAM_UNAVAILABLE).first.is_visible():
+                        task["skip_reason"] = "Instagram indique que cette page est indisponible."
+                        return
+                    if _instagram_target(page.url, action) != target:
+                        # Hors permalink, l'accueil ou le texte d'erreur vu sur la page prouvent l'indisponibilité.
+                        if urlparse(page.url).path in ("", "/"):
+                            task["skip_reason"] = "Instagram a renvoyé vers l'accueil : contenu indisponible."
+                            return
+                        if await page.get_by_text(_INSTAGRAM_UNAVAILABLE).first.is_visible():
+                            task["skip_reason"] = "Instagram indique que cette page est indisponible."
+                            return
+                        raise RuntimeError("Redirection Instagram : vérifie la connexion et le lien de la tâche.")
                 if not visit_only:
                     await _dismiss_interstitial(page)
                 check_access = task.get("check_access")
