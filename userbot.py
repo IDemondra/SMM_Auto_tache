@@ -96,6 +96,7 @@ COMPLETE_WORDS = ("complet", "complete", "completed")  # bouton vert du distribu
 SKIP_WORDS = ("skip", "passer", "ignorer")
 _FOLLOW_ACTION_RE = re.compile(r"\bAction\s*:\s*Follow the profile\b", re.I)
 _PROOF_SAVED_RE = re.compile(r"\bscreenshots? saved successfully\b", re.I)
+_PROOF_WORDS = re.compile(r"\b(screenshots?|captures?|proofs?|preuves?|скриншот[а-я]*)\b", re.I)
 _COMPLETION_RECEIPT_RE = re.compile(r"^\W*thank you for completing the task\s*:", re.I)
 TaskResult = Literal["next", "proof", "skip", "failed"]
 
@@ -110,10 +111,12 @@ def db_init_seen() -> None:
             "CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY, url TEXT,"
             " action TEXT, created_at TEXT)"
         )
+        db.execute("CREATE TABLE IF NOT EXISTS pending_follow (distributor INTEGER PRIMARY KEY,"
+                   " message_id INTEGER NOT NULL, url TEXT NOT NULL, account TEXT NOT NULL)")
         db.commit()
 
 
-def db_new_task(message_id: int, url: str, action: str, *, record: bool = True) -> bool:
+def db_new_task(message_id: int, url: str, action: str, *, record: bool = True, account=None) -> bool:
     """Vérifie le doublon ; ne réserve une tâche réelle qu'au moment de la lancer."""
     prefix = f"{'dry' if DRY_RUN else 'live'}:{DISTRIBUTOR_ID}:{message_id}:"
     key = prefix + url
@@ -126,7 +129,22 @@ def db_new_task(message_id: int, url: str, action: str, *, record: bool = True) 
             "WHERE NOT EXISTS (SELECT 1 FROM seen WHERE key IN (?, ?))",
             (key, url, action, _now(), *blocked_by),
         )
+        if cur.rowcount and not DRY_RUN and action == "follow" and account:
+            db.execute("INSERT OR REPLACE INTO pending_follow VALUES (?, ?, ?, ?)",
+                       (DISTRIBUTOR_ID, message_id, url, account))
         return cur.rowcount == 1
+
+
+def _pending_account(key):
+    with closing(sqlite3.connect(DB_PATH)) as db:
+        row = db.execute("SELECT account FROM pending_follow WHERE distributor=? AND message_id=? AND url=?",
+                         key).fetchone()
+    return row[0] if row else None
+
+
+def _close_pending_follow(message_id):
+    with closing(sqlite3.connect(DB_PATH)) as db, db:
+        db.execute("DELETE FROM pending_follow WHERE distributor=? AND message_id=?", (DISTRIBUTOR_ID, message_id))
 
 
 def db_new_skip(message_id: int, url: str, action: str) -> bool:
@@ -228,9 +246,14 @@ async def _skip_task(msg, action: str, alternate=None) -> TaskResult | None:
         msg = alternate
         index = _button_index(msg, SKIP_WORDS)
     if index is None:
+        if RUN_ACTIVE and action == "follow" and action in TASK_TYPES:
+            await report_owner("⚠️ Follow non vérifié et aucun bouton Skip unique. Vérifie la tâche dans SMM Kingdom.")
+            return "failed"
         log.info("Tâche %s ignorée : aucun bouton Skip unique, reprise au menu.", action)
         return None
     try:
+        if action == "follow":
+            _close_pending_follow(msg.id)
         await msg.click(index)
     except Exception as error:
         log.warning("Skip non cliqué (%s)", type(error).__name__)
@@ -243,6 +266,38 @@ def _require_access() -> None:
     # Au réveil de Termux, les travaux en cours peuvent reprendre avant le minuteur.
     if ACCESS is None or not ACCESS.active:
         raise asyncio.CancelledError
+
+
+class UnresolvedFollow(RuntimeError):
+    """La navigation doit s’arrêter tant que la preuve reste ambiguë."""
+
+
+def _requests_proof(msg, text):
+    # « If it’s not valid » peut suivre la demande dans une autre phrase.
+    for phrase in re.split(r"[.!?]\s", text):
+        if _PROOF_WORDS.search(phrase):
+            if re.search(r"\b(no|not|never|pas|aucune|inutile|accepted|acceptée|не)\b", phrase, re.I):
+                return False
+            return bool(re.search(r"\b(send|upload|provide|attach|submit|envoie|envoyez|envoyer|joindre|"
+                                  r"fournir|отправить|отправьте)\b", phrase, re.I)
+                        or _button_index(msg, UPLOAD_WORDS) is not None)
+    return False
+
+
+async def _recapture_follow(key, run) -> str:
+    account = _pending_account(key)
+    if (not RUN_ACTIVE or run is not AUTOMATION_TASK or PAUSED or STOP_REQUESTED
+            or key != LAST_TASK or not account or account != SELECTED_ACCOUNT):
+        raise RuntimeError("Impossible de retrouver le compte du Follow en cours.")
+    task = automation.make_task(key[2], "follow", cfg=CFG, account=account)
+    task["verify_follow"] = True
+    log.info("Capture du Follow manquante : nouvelle vérification sans clic.")
+    await asyncio.wait_for(execute_task(task), timeout=float(CFG.get("task_timeout_seconds", 180)))
+    if (not RUN_ACTIVE or run is not AUTOMATION_TASK or not task.get("screenshot")
+            or not Path(task["screenshot"]).is_file() or task.get("requested") or task.get("skip_reason")
+            or key != LAST_TASK or account != SELECTED_ACCOUNT or PAUSED or STOP_REQUESTED):
+        raise RuntimeError("Impossible de confirmer l’abonnement et de reprendre la capture.")
+    return task["screenshot"]
 
 
 async def _send_proof(msg, *, key=None) -> bool:
@@ -261,17 +316,23 @@ async def _send_proof(msg, *, key=None) -> bool:
     proof = PENDING_PROOF.pop(key)  # une seule prise en charge, même si deux demandes arrivent
     shot, _, run = proof
     try:
+        if not shot or (Path(shot).is_absolute() and not Path(shot).is_file()):
+            if direct:  # on_message détient déjà TASK_LOCK
+                shot = await _recapture_follow(key, run)
+            else:
+                async with TASK_LOCK:
+                    shot = await _recapture_follow(key, run)
+            _require_access()
         index = _button_index(msg, UPLOAD_WORDS)
         if index is not None:
             await msg.click(index)
         _require_access()
         # L’accusé peut arriver pendant que Telethon attend encore la fin de l’envoi.
+        _close_pending_follow(key[1])  # après un envoi incertain, ne pas renvoyer au redémarrage
         COMPLETE_PENDING[key] = (time.monotonic() + 120, run)
         await CLIENT.send_file(DISTRIBUTOR_ID, shot)
     except Exception as error:
         COMPLETE_PENDING.pop(key, None)
-        if not direct:
-            PENDING_PROOF[key] = proof
         log.warning("Preuve non transmise (%s)", type(error).__name__)
         await report_owner(f"⚠️ Échec de l’envoi de la capture au distributeur.\n{key[2]}")
         return False
@@ -302,7 +363,7 @@ async def _comment_report(text: str, photo: str | None = None) -> None:
 
 
 async def execute_and_validate(msg, url: str, action: str, *, single: bool, account=None,
-                               comment_text: str | None = None) -> TaskResult:
+                               comment_text: str | None = None, verify_follow: bool = False) -> TaskResult:
     """Termine l’action dans le navigateur avant d’envoyer sa validation au distributeur."""
     _require_access()
     if DRY_RUN:
@@ -316,9 +377,8 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
             if not single or not comment_text or not _comment_allowed():
                 return "failed"
             task.update(comment_text=comment_text, comment_allowed=_comment_allowed)
-        await asyncio.wait_for(
-            execute_task(task), timeout=float(CFG.get("task_timeout_seconds", 180)),
-        )
+        task["verify_follow"] = verify_follow
+        await asyncio.wait_for(execute_task(task), timeout=float(CFG.get("task_timeout_seconds", 180)))
         _require_access()
         if task.get("skip_reason"):
             log.info("Action %s indisponible : %s", action, task["skip_reason"])
@@ -340,7 +400,7 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         await report_owner(f"ℹ️ [SMM] Plusieurs liens : validation manuelle nécessaire.\n{url}", photo=shot)
         return "failed"
     if follow:
-        if not shot:
+        if not shot and (verify_follow or not RUN_ACTIVE or not RUN_BROWSER or not account):
             await report_owner(f"⚠️ [SMM] Capture manquante : abonnement non validé.\n{url}")
             return "failed"
         key = (DISTRIBUTOR_ID, msg.id, url)
@@ -438,11 +498,8 @@ async def on_message(msg, account=None) -> TaskResult | None:
         if time.monotonic() >= expires:
             del COMPLETE_PENDING[key]
     proof_saved = bool(_PROOF_SAVED_RE.search(text))
-    if not urls and not proof_saved and re.search(r"\b(screenshot|capture|proof|preuve)\b", text, re.I):
-        request = re.search(r"\b(send|upload|provide|attach|submit|envoie|envoyez|envoyer|joindre|fournir)\b",
-                            text, re.I)
-        negative = re.search(r"\b(no|not|never|pas|aucune|inutile|accepted|acceptée)\b", text, re.I)
-        if not negative and (request or _button_index(msg, UPLOAD_WORDS) is not None):
+    if not urls and not proof_saved and _PROOF_WORDS.search(text):
+        if PENDING_PROOF and _requests_proof(msg, text):
             await _send_proof(msg)
         return
     if not urls and COMPLETE_PENDING and CLIENT is not None:
@@ -509,8 +566,13 @@ async def on_message(msg, account=None) -> TaskResult | None:
                 if RUN_ACTIVE and len(urls) != 1:
                     await report_owner("⚠️ [SMM] Plusieurs liens dans la même tâche : traitement manuel nécessaire.")
                     return "failed"
-                if not db_new_task(msg.id, url, action, record=False):
-                    continue
+                selected = account or _account_key_for(_domain_for_url(url))
+                verify_follow = not db_new_task(msg.id, url, action, record=False)
+                if verify_follow:
+                    key = (DISTRIBUTOR_ID, msg.id, url)
+                    if (not RUN_ACTIVE or action != "follow" or not selected or key != LAST_TASK
+                            or key in PENDING_PROOF or key in COMPLETE_PENDING or _pending_account(key) != selected):
+                        continue
                 await automation.wait_between_tasks(LAST_FINISHED, CFG)
                 _require_access()
                 if PAUSED or STOP_REQUESTED:
@@ -533,10 +595,10 @@ async def on_message(msg, account=None) -> TaskResult | None:
                         return "failed"
                     if _button_index(msg, VALIDATE_WORDS) is None:
                         validation_message = text_message
-                if db_new_task(msg.id, url, action):
+                if verify_follow or db_new_task(msg.id, url, action, account=selected if RUN_ACTIVE else None):
                     result = await execute_and_validate(
                         validation_message, url, action, single=len(urls) == 1,
-                        account=account or _account_key_for(_domain_for_url(url)), comment_text=comment_text)
+                        account=selected, comment_text=comment_text, verify_follow=verify_follow)
                     LAST_FINISHED = time.monotonic()
                     if result == "skip":
                         return await _skip_task(msg, action, text_message)
@@ -562,8 +624,12 @@ async def send_and_wait(client, entity, text: str, timeout: float = 20, interval
         if RUN_ACTIVE and (PAUSED or STOP_REQUESTED):
             return []
         msgs = await client.get_messages(entity, limit=5)
-        new = [m for m in msgs if getattr(m, "id", 0) > before and not getattr(m, "out", False)]
+        new = [m for m in msgs if getattr(m, "id", 0) > before and not getattr(m, "out", False)
+               and not _COMPLETION_RECEIPT_RE.match(_message_text(m))]
         if new:
+            if RUN_ACTIVE and all(getattr(m, "photo", None) and not _message_text(m).strip()
+                                  and not getattr(m, "buttons", None) for m in new):
+                raise UnresolvedFollow("SMM Kingdom a répondu par une image seule. Vérifie la conversation.")
             return list(reversed(new))
         await asyncio.sleep(interval)
     return []
@@ -707,6 +773,40 @@ def _matching_accounts(labels, profiles, domain) -> list[str]:
     return labels
 
 
+def _resume_follow(recent, profiles):
+    """Une relance du menu ou une image sans légende peut masquer le Follow encore ouvert."""
+    reminder = False
+    for i, msg in enumerate(recent):  # du plus récent au plus ancien
+        text = _message_text(msg).strip()
+        if getattr(msg, "out", False):
+            if text in ("📝Tasks📝", "Instagram"):
+                continue
+            break
+        urls = extract_task_urls(msg)
+        if not urls and ((not text and getattr(msg, "photo", None)) or _requests_proof(msg, text)):
+            reminder = True
+            continue
+        if len(urls) == 1 and _FOLLOW_ACTION_RE.search(text):
+            key = (DISTRIBUTOR_ID, msg.id, urls[0])
+            if key in PENDING_PROOF or key in COMPLETE_PENDING:
+                return None
+            account = _pending_account(key)
+            if account:
+                for label, profile in profiles.items():
+                    if profile == account:
+                        return msg, label
+                raise UnresolvedFollow("Le compte du Follow en attente n’est plus connecté. Vérifie SMM Kingdom.")
+            # Tâche arrivée entre deux lectures : le pseudo envoyé juste avant doit être identifiable.
+            if reminder and i + 1 < len(recent) and getattr(recent[i + 1], "out", False):
+                label = _account_label_key(_message_text(recent[i + 1]))
+                if label in profiles and db_new_task(msg.id, urls[0], "follow", account=profiles[label]):
+                    return msg, label
+            if reminder:
+                raise UnresolvedFollow("Impossible de rattacher le rappel à un Follow non validé. Vérifie SMM Kingdom.")
+        break
+    return None
+
+
 async def _navigate(client, entity, network: str, timeout: float, interval: float, exclude_labels,
                     profiles=None, previous_candidates=()):
     global SELECTED_ACCOUNT
@@ -717,6 +817,12 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
         profiles = await _rotation_profiles(domain)
     recent = await client.get_messages(entity, limit=12)
     await _process_flagged(recent)
+    if RUN_ACTIVE and domain == "instagram.com" and "follow" in TASK_TYPES:
+        pending = _resume_follow(recent, profiles)
+        if pending:
+            msg, label = pending
+            SELECTED_ACCOUNT = profiles[label]
+            return ([], [], [msg]), label, list(profiles)
     incoming = [msg for msg in recent if not getattr(msg, "out", False)]
     if RUN_ACTIVE and SELECTED_ACCOUNT and LAST_TASK:
         queued = [msg for msg in reversed(incoming) if msg.id > LAST_TASK[1] and extract_task_urls(msg)]
@@ -1206,6 +1312,10 @@ async def _automation_loop(controller: int) -> None:
                 try:
                     (_, prompts, steps), chosen, candidates = await _navigate(
                         CLIENT, entity, NETWORK, 20, 1, tried, profiles=profiles, previous_candidates=last_candidates)
+                except UnresolvedFollow as error:
+                    PAUSED = True
+                    reason = str(error)
+                    return
                 except FloodWaitError as error:
                     SELECTED_ACCOUNT = None
                     log.info("Telegram demande une attente de %s s.", error.seconds)

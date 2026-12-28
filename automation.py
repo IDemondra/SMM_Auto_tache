@@ -18,6 +18,8 @@ from . import comments
 
 
 URL_RE = re.compile(r"https?://[^\s<>\"']+")
+_FOLLOWED = ("Following", "Suivi", "Abonné", "Abonnée", "Abonné(e)")
+_REQUESTED = ("Requested", "Demandé", "Demande envoyée")
 log = logging.getLogger("bot")
 
 
@@ -73,8 +75,7 @@ def parse_instruction(text: str) -> tuple[int | None, list]:
         if re.search(r"\bfollow\b|\bsuivre\b", text, re.I):
             # Comptes privés : le bouton passe à « Requested » (en attente), pas « Following »
             steps.append({"click_any_text": ["Follow", "Suivre"],
-                          "expect_any_text": ["Following", "Suivi", "Abonné", "Abonnée",
-                                              "Requested", "Demandé", "Demande envoyée"]})
+                          "expect_any_text": [*_FOLLOWED, *_REQUESTED]})
         for part in re.split(r"[;\n]", text):
             part = part.strip()
             if part[:6].lower() == "click:" and part[6:].strip():
@@ -192,7 +193,7 @@ async def _profile_button(page, labels: list, username: str) -> tuple:
                 if (!visible(el)) continue;
                 const rect = el.getBoundingClientRect();
                 if (rect.top >= suggestedTop || rect.bottom <= headingRect.top) continue;
-                const text = norm(el.innerText || el.textContent).toLowerCase();
+                const text = (norm(el.innerText || el.textContent) || norm(el.getAttribute('aria-label'))).toLowerCase();
                 const label = labels.find(item => norm(item).toLowerCase() === text);
                 if (label) return [label, i];
             }
@@ -264,8 +265,8 @@ async def _wait_profile_button(page, labels: list, username: str) -> None:
                 if (!visible(el)) return false;
                 const rect = el.getBoundingClientRect();
                 if (rect.top >= suggestedTop || rect.bottom <= headingRect.top) return false;
-                return labels.some(item => norm(item).toLowerCase()
-                    === norm(el.innerText || el.textContent).toLowerCase());
+                const text = norm(el.innerText || el.textContent) || norm(el.getAttribute('aria-label'));
+                return labels.some(item => norm(item).toLowerCase() === text.toLowerCase());
             });
         }""", arg=[username, labels], polling=200, timeout=10000)
     except Exception:
@@ -827,13 +828,16 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
     # Un scénario personnalisé peut avoir déjà effectué une autre action.
     can_skip = series and not (task.get("scenario") or {}).get("steps")
     target = _instagram_target(task["url"], action) if can_skip else None
+    verify_follow = task.get("verify_follow", False)
+    if verify_follow and (action != "follow" or not target):
+        raise RuntimeError("Impossible de rattacher la preuve à un profil Instagram.")
     keep = bool(series and prof.get("user_data_dir"))
     browser = browser or TaskBrowser({})
     try:
         async with browser.page_for(prof, cfg, base, proxy, route_handler, keep=keep) as page:
             completed = False
             try:
-                login = {} if visit_only or comment_text is not None else cfg.get("login", {})
+                login = {} if visit_only or verify_follow or comment_text is not None else cfg.get("login", {})
                 host = web_host(task["url"], secure=True)
                 if login.get("enabled") and host and host == web_host(login["url"], secure=True):
                     user, password = os.getenv("SITE_USERNAME", ""), os.getenv("SITE_PASSWORD", "")
@@ -856,15 +860,17 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 if prof:
                     if login_profile_for(page.url, cfg, account=account) is not prof:
                         raise RuntimeError("Redirection vers un domaine inattendu.")
-                    if not missing and comment_text is None and (not keep or prof.get("username_selector")):
+                    if (not missing and not verify_follow and comment_text is None
+                            and (not keep or prof.get("username_selector"))):
                         require = bool(task.get("auth_requested") or task.get("instruction_steps"))
                         task["auth_done"] = await _do_auth(page, prof, task["url"], require=require)
                         if login_profile_for(page.url, cfg, account=account) is not prof:
                             raise RuntimeError("Redirection vers un domaine inattendu après connexion.")
                     task["session_cookies"] = await _session_cookie_names(page, prof)
-                if (keep or task.get("auth_requested") or comment_text is not None) and not task.get("session_cookies"):
+                needs_session = keep or verify_follow or task.get("auth_requested") or comment_text is not None
+                if needs_session and not task.get("session_cookies"):
                     raise RuntimeError("Connexion non confirmée : vérifie la session du réseau.")
-                if keep:
+                if keep or verify_follow:
                     await browser.check_user(prof)
                 if target:
                     if _instagram_target(page.url, action) != target:
@@ -877,7 +883,15 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 if not visit_only:
                     await _dismiss_interstitial(page)
                 check_access = task.get("check_access")
-                if comment_text is not None:
+                if verify_follow:
+                    # Relever l’état sans rejouer le clic, même si le bouton Suivre est réapparu.
+                    labels = ["Follow", "Suivre", *_FOLLOWED, *_REQUESTED]
+                    await _wait_profile_button(page, labels, target)
+                    button, label = await _action_button(page, labels, profile_username=target)
+                    if (button is None or label not in _FOLLOWED or _instagram_target(page.url, action) != target
+                            or login_profile_for(page.url, cfg, account=account) is not prof):
+                        raise RuntimeError("Abonnement non confirmé sur le profil demandé. Vérifie le Follow.")
+                elif comment_text is not None:
                     await comments.publish(page, task["url"], comment_text, db=comment_db,
                                            profile=profile_key(prof), allowed=task["comment_allowed"])
                     task["comment_confirmed"] = True
@@ -896,7 +910,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         if check_access:
                             check_access()
                         result = await _run_step(page, step)
-                        if result in ("Requested", "Demandé", "Demande envoyée"):
+                        if result in _REQUESTED:
                             task["requested"] = True
                 completed = True
             except (MissingActionButton, comments.CommentUnavailable) as error:
@@ -904,8 +918,10 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     raise
                 task["skip_reason"] = str(error)
             finally:
+                # La preuve du Follow est obligatoire, même si les captures de confort sont désactivées.
                 capture = not task.get("skip_reason") and (
-                    not completed or (action != "like" and cfg.get("screenshot_on_success", True)))
+                    not completed or (series and action == "follow")
+                    or (action != "like" and cfg.get("screenshot_on_success", True)))
                 if page is not None and action != "comment" and comment_text is None and capture:
                     try:
                         screenshots.mkdir(exist_ok=True)

@@ -211,11 +211,17 @@ Si SMM Kingdom annonce qu’un compte est en vérification 🟡 ou sans tâche, 
 
 Pendant l’automatisation, **⏹ Stop** remplace **🤖 Automatisation SMM** dans le clavier Telegram. Une tâche déjà lancée peut se terminer. Le bilan indique le total réalisé sur l’objectif, ou le total seul en mode illimité, puis le nombre de commentaires, de likes et de follows. Le bouton de démarrage revient avec le bilan.
 
-Si Instagram indique qu’une publication ou un profil est indisponible (HTTP 404 ou 410, ou message reconnu en français ou en anglais), le compagnon clique sur **Skip** sans attendre le bouton d’action. Il fait de même si le bouton **Like** ou **Follow**, le champ de commentaire ou le bouton **Publier** reste introuvable. Si **Skip** manque, il cherche la tâche suivante. Une tâche ignorée ne compte pas dans le bilan.
+Si Instagram indique qu’une publication ou un profil est indisponible (HTTP 404 ou 410, ou message reconnu en français ou en anglais), le compagnon clique sur **Skip** sans attendre le bouton d’action. Il fait de même si le bouton **Like** ou **Follow**, le champ de commentaire ou le bouton **Publier** reste introuvable. Si le **Follow** reste impossible à vérifier et qu’aucun bouton **Skip** unique n’est disponible, la série s’arrête et le compagnon te prévient. Une tâche ignorée ne compte pas dans le bilan.
 
 Si Instagram redirige vers la connexion ou une vérification, la série s’arrête pour te laisser vérifier le compte. Elle s’arrête aussi si le résultat d’un clic est incertain, afin d’éviter un doublon.
 
-Pour un **Like**, le compagnon clique sur **✅Completed** après avoir vérifié l’action dans le navigateur. Pour **Follow the profile**, il envoie d’abord la capture et attend la confirmation de son enregistrement. Une tâche entre dans le bilan quand sa validation a été envoyée. Le compagnon attend la prochaine tâche du distributeur et l’enchaîne sans délai aléatoire par défaut. Le reçu de crédit ne déclenche aucune tâche.
+Si SMM Kingdom attribue à nouveau une tâche, le compagnon vérifie l’état affiché par Instagram pour le compte sélectionné. Un **Like** déjà présent est validé sans recliquer sur le cœur. Pour **Follow the profile**, si Instagram affiche déjà **Abonné(e)** ou **Following**, le compagnon prend une nouvelle capture du profil sans modifier l’abonnement. Il envoie cette preuve même si les captures de réussite ordinaires sont désactivées, puis attend l’accusé de SMM Kingdom avant d’envoyer **✅Completed**. Une demande d’abonnement en attente ne suffit pas.
+
+Si la capture échoue ou disparaît avant l’envoi, le compagnon vérifie à nouveau l’abonnement et tente une nouvelle capture. Après une interruption, il peut retrouver le Follow en attente dans les messages récents grâce au compte, au lien et au message enregistrés localement. Il ne renvoie pas automatiquement une preuve dont l’envoi est incertain.
+
+Si une image masque la dernière tâche, le compagnon consulte les messages précédents pour retrouver le profil demandé et le compte choisi. Il ne lit pas le texte des images. Si la réponse du distributeur reste ambiguë, il suspend la navigation et te demande de vérifier la conversation.
+
+Une tâche entre dans le bilan quand sa validation a été envoyée. Le compagnon attend la prochaine tâche du distributeur et l’enchaîne sans délai aléatoire par défaut. Le reçu de crédit ne déclenche aucune tâche.
 
 Pour publier des commentaires, choisis **💬 Commentaires Instagram** ou **Follow + Like + commentaires** au démarrage d’une boucle. Le compagnon reprend le texte fourni par SMM Kingdom. Il vérifie que le commentaire est visible après rechargement avant de le valider auprès du distributeur et garde une trace de la tentative par publication et profil. Les commentaires ne génèrent ni capture d’écran ni message individuel de réussite. Si le texte ou la publication reste incertain, vérifie la tâche manuellement.
 
