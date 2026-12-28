@@ -10,7 +10,7 @@ import re
 import sqlite3
 import sys
 import time
-from contextlib import closing
+from contextlib import AsyncExitStack, asynccontextmanager, closing
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -583,6 +583,27 @@ def profile_session_cookie_names(prof: dict, base: Path) -> list:
     return [n for n in wanted if n in found]
 
 
+# Le compte connecté (PolarisViewer) est distinct de l’auteur de la publication.
+_INSTAGRAM_VIEWER = r"""() => {
+    for (const script of document.querySelectorAll('script[type="application/json"]')) {
+        if (!script.textContent.includes('"PolarisViewer"')) continue;
+        let pending;
+        try { pending = [JSON.parse(script.textContent)]; }
+        catch { continue; }
+        while (pending.length) {
+            const node = pending.pop();
+            if (!node || typeof node !== "object") continue;
+            if (Array.isArray(node) && node[0] === "PolarisViewer" && node[2]?.data?.username)
+                return node[2].data.username;
+            for (const value of Object.values(node)) pending.push(value);
+        }
+    }
+    if (!/^\/accounts\/edit\/?$/.test(location.pathname)) return "";
+    const field = document.querySelector('input[name="username"]');
+    return field?.form?.querySelector('input[type="password"]') ? "" : field?.value;
+}"""
+
+
 async def instagram_username(prof: dict, *, cfg: dict, base: Path) -> str:
     """Lit uniquement le pseudo du compte actif sur la page d’édition du profil."""
     if not profile_session_cookie_names(prof, base):
@@ -604,26 +625,8 @@ async def instagram_username(prof: dict, *, cfg: dict, base: Path) -> str:
                     or web_host(page.url, secure=True) not in ("instagram.com", "www.instagram.com")
                     or urlparse(page.url).path.rstrip("/") != "/accounts/edit"):
                 return ""
-            # Le champ n’est plus affiché sur certaines versions : PolarisViewer identifie le compte actif.
             try:
-                handle = await page.wait_for_function(r"""() => {
-                    if (!/^\/accounts\/edit\/?$/.test(location.pathname)) return "";
-                    for (const script of document.querySelectorAll('script[type="application/json"]')) {
-                        if (!script.textContent.includes('"PolarisViewer"')) continue;
-                        let pending;
-                        try { pending = [JSON.parse(script.textContent)]; }
-                        catch { continue; }
-                        while (pending.length) {
-                            const node = pending.pop();
-                            if (!node || typeof node !== "object") continue;
-                            if (Array.isArray(node) && node[0] === "PolarisViewer" && node[2]?.data?.username)
-                                return node[2].data.username;
-                            for (const value of Object.values(node)) pending.push(value);
-                        }
-                    }
-                    const field = document.querySelector('input[name="username"]');
-                    return field?.form?.querySelector('input[type="password"]') ? "" : field?.value;
-                }""", polling=200, timeout=5000)
+                handle = await page.wait_for_function(_INSTAGRAM_VIEWER, polling=200, timeout=5000)
             except PlaywrightTimeout:
                 return ""
             username = await handle.json_value()
@@ -710,43 +713,101 @@ async def _dismiss_interstitial(page) -> None:
             continue
 
 
-async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
-                       proxy: str | None = None, route_handler=None, comment_db: Path | None = None) -> None:
-    """Exécute une tâche dans le navigateur. Un gestionnaire de routes impose une visite anonyme."""
-    exe = _chromium_path(cfg)
-    if "com.termux" in exe:  # Chromium Termux : pas de navigateurs téléchargés par Playwright
-        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
-    from playwright.async_api import async_playwright
+class TaskBrowser:
+    """Un seul profil ouvert par série. Les appels sont sérialisés par le compagnon."""
 
-    page = None
-    try:
-        async with async_playwright() as pw:
-            visit_only = route_handler is not None
-            account = task.get("account")
-            prof = None if visit_only else login_profile_for(task["url"], cfg, account=account)
-            comment_text = task.get("comment_text")
-            if comment_text is not None and (comment_db is None or prof is None or not comments.post_id(task["url"])):
-                raise RuntimeError("Aucun profil Instagram disponible pour cette publication.")
-            launch_kw = _launch_kw(cfg, headless=bool(cfg.get("headless", True)), proxy=proxy)
-            persistent = bool(prof and prof.get("user_data_dir"))
-            if persistent:
-                # Session persistante du profil (connexion manuelle --login ou identifiants)
-                closer = await _browser_type(pw, cfg).launch_persistent_context(
-                    str(base / prof["user_data_dir"]), **launch_kw, **_context_kw(cfg)
-                )
-            else:
-                closer = await _browser_type(pw, cfg).launch(**launch_kw)
-            completed = False
-            try:
-                if persistent:
-                    page = closer.pages[0] if closer.pages else await closer.new_page()
+    def __init__(self, profiles: dict[str, str]):
+        self._stack = AsyncExitStack()
+        self._page = None
+        self._key = None
+        self._users = {key: name for name, key in profiles.items()}
+        self._observed = {}
+
+    async def check_user(self, prof):
+        # Certaines pages ne publient pas le pseudo. Le profil et la session restent obligatoires.
+        viewer = await self._page.evaluate(_INSTAGRAM_VIEWER)
+        if not viewer:
+            return
+        key = profile_key(prof)
+        expected = self._users[key]
+        if prof.get("distributor_label") or os.getenv("SMM_ACCOUNT_USERNAME", "").strip():
+            expected = self._observed.setdefault(key, viewer)
+        if viewer.casefold() != expected.casefold():
+            raise RuntimeError("Le compte Instagram actif a changé. Vérifie le profil avant de reprendre.")
+
+    async def close(self):
+        self._page = self._key = None
+        try:
+            await self._stack.aclose()
+        except Exception as error:
+            log.warning("Fermeture du navigateur interrompue (%s)", type(error).__name__)
+
+    def _crashed(self, page):
+        if page is self._page:
+            self._key = None
+
+    @asynccontextmanager
+    async def page_for(self, prof, cfg, base, proxy, route_handler, *, keep):
+        from playwright.async_api import async_playwright
+
+        directory = (base / prof["user_data_dir"]).resolve() if prof and prof.get("user_data_dir") else None
+        key = (profile_key(prof), directory) if keep else None
+        success = False
+        try:
+            if not keep or key != self._key or self._page.is_closed():
+                await self.close()
+                if keep and any(p is not prof and p.get("user_data_dir")
+                                and (base / p["user_data_dir"]).resolve() == directory for p in cfg["logins"]):
+                    raise RuntimeError("Deux profils utilisent le même dossier de session.")
+                pw = await self._stack.enter_async_context(async_playwright())
+                launch_kw = _launch_kw(cfg, headless=bool(cfg.get("headless", True)), proxy=proxy)
+                if directory:
+                    context = await _browser_type(pw, cfg).launch_persistent_context(
+                        str(directory), **launch_kw, **_context_kw(cfg))
+                    self._stack.push_async_callback(context.close)
+                    page = context.pages[0] if context.pages else await context.new_page()
                 else:
-                    context = await closer.new_context(**_context_kw(cfg), service_workers="block")
+                    browser = await _browser_type(pw, cfg).launch(**launch_kw)
+                    self._stack.push_async_callback(browser.close)
+                    context = await browser.new_context(**_context_kw(cfg), service_workers="block")
                     if route_handler is not None:
                         await context.route("**/*", route_handler)
                     page = await context.new_page()
                 if prof:
                     await _load_cookies(page, prof, base)
+                self._page, self._key = page, key
+                if keep:
+                    page.on("crash", self._crashed)
+            yield self._page
+            success = True
+        finally:
+            if not keep or not success:
+                await self.close()
+
+
+async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
+                       proxy: str | None = None, route_handler=None, comment_db: Path | None = None,
+                       browser: TaskBrowser | None = None) -> None:
+    """Exécute une tâche dans le navigateur. Un gestionnaire de routes impose une visite anonyme."""
+    exe = _chromium_path(cfg)
+    if "com.termux" in exe:  # Chromium Termux : pas de navigateurs téléchargés par Playwright
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
+    visit_only = route_handler is not None
+    account = task.get("account")
+    prof = None if visit_only else login_profile_for(task["url"], cfg, account=account)
+    comment_text = task.get("comment_text")
+    if comment_text is not None and (comment_db is None or prof is None or not comments.post_id(task["url"])):
+        raise RuntimeError("Aucun profil Instagram disponible pour cette publication.")
+    series = (browser is not None and not proxy and not visit_only
+              and _matches_domain(web_host(task["url"], secure=True), "instagram.com"))
+    if series and (not prof or profile_key(prof) != account or account not in browser._users):
+        raise RuntimeError("Le compte Instagram demandé ne correspond pas à un profil de la série.")
+    keep = bool(series and prof.get("user_data_dir"))
+    browser = browser or TaskBrowser({})
+    try:
+        async with browser.page_for(prof, cfg, base, proxy, route_handler, keep=keep) as page:
+            completed = False
+            try:
                 login = {} if visit_only or comment_text is not None else cfg.get("login", {})
                 host = web_host(task["url"], secure=True)
                 if login.get("enabled") and host and host == web_host(login["url"], secure=True):
@@ -759,23 +820,25 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 response = await page.goto(task["url"], wait_until="domcontentloaded", timeout=60000)
                 if response and response.status >= 400:
                     raise RuntimeError(f"Page inaccessible (HTTP {response.status}).")
-                # Pas d'attente networkidle : Instagram charge en continu,
-                # le bouton d'action est attendu directement dans _run_step.
+                # Les actions SMM attendent déjà le bouton ou l’éditeur sur la nouvelle page.
                 wait_s = task.get("wait_seconds")
-                await page.wait_for_timeout(
-                    int(wait_s if wait_s is not None else cfg.get("visit_wait_seconds", 2)) * 1000
-                )
+                if wait_s is not None or not (keep and (task.get("instruction_steps") or comment_text)):
+                    await page.wait_for_timeout(
+                        int(wait_s if wait_s is not None else cfg.get("visit_wait_seconds", 2)) * 1000
+                    )
                 if prof:
                     if login_profile_for(page.url, cfg, account=account) is not prof:
                         raise RuntimeError("Redirection vers un domaine inattendu.")
-                    if comment_text is None:
+                    if comment_text is None and (not keep or prof.get("username_selector")):
                         require = bool(task.get("auth_requested") or task.get("instruction_steps"))
                         task["auth_done"] = await _do_auth(page, prof, task["url"], require=require)
                         if login_profile_for(page.url, cfg, account=account) is not prof:
                             raise RuntimeError("Redirection vers un domaine inattendu après connexion.")
                     task["session_cookies"] = await _session_cookie_names(page, prof)
-                if (task.get("auth_requested") or comment_text is not None) and not task.get("session_cookies"):
+                if (keep or task.get("auth_requested") or comment_text is not None) and not task.get("session_cookies"):
                     raise RuntimeError("Connexion non confirmée : vérifie la session du réseau.")
+                if keep:
+                    await browser.check_user(prof)
                 if not visit_only:
                     await _dismiss_interstitial(page)
                 check_access = task.get("check_access")
@@ -812,7 +875,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         task["screenshot"] = str(shot)
                     except Exception as e:
                         log.warning("Capture impossible (%s)", type(e).__name__)
-                if page is not None and completed and not visit_only:
+                if completed and not visit_only and not keep:
                     try:  # passage humain : un scroll aléatoire avant de quitter la page
                         fraction = random.uniform(0.4, 1.0)
                         await page.evaluate(
@@ -820,7 +883,6 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         await page.wait_for_timeout(random.randint(300, 800))
                     except Exception as e:
                         log.warning("Scroll final ignoré (%s)", type(e).__name__)
-                await closer.close()
     except ImportError as e:
         raise RuntimeError(
             "Playwright introuvable. Suis la procédure d’installation pour ton appareil dans le guide."

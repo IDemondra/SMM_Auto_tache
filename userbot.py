@@ -82,6 +82,7 @@ RUN_COUNTS: Counter[str] = Counter()
 RUN_ACTIVE = False
 STOP_REQUESTED = False
 AUTOMATION_TASK = None
+RUN_BROWSER: automation.TaskBrowser | None = None
 SHUTDOWN_TASK: asyncio.Task[bool] | None = None
 DISTRIBUTOR_ENTITY = None
 SELECTED_ACCOUNT = None  # profil choisi chez le distributeur pour les tâches suivantes
@@ -260,7 +261,8 @@ async def _send_proof(msg, *, key=None) -> bool:
 async def execute_task(task: dict) -> None:
     _require_access()
     task["check_access"] = _require_access
-    await automation.execute_task(task, cfg=CFG, base=BASE, screenshots=BASE / "screenshots", comment_db=DB_PATH)
+    await automation.execute_task(task, cfg=CFG, base=BASE, screenshots=BASE / "screenshots",
+                                  comment_db=DB_PATH, browser=RUN_BROWSER)
 
 
 def _comment_allowed() -> bool:
@@ -1116,10 +1118,10 @@ async def start_auth(domain: str, label: str, controller: int, account=None) -> 
         await _send_controller_notice(
             CLIENT, controller, "⏳ Une connexion est déjà en cours sur cet appareil. Termine-la d’abord.")
         return
-    if TASK_LOCK.locked():
+    if RUN_ACTIVE or TASK_LOCK.locked():
         await _send_controller_notice(
             CLIENT, controller,
-            "⏳ Une tâche SMM est en cours. Relance 🔐 Authentification dès qu’elle est terminée.")
+            "⏳ Une tâche SMM ou une automatisation est en cours. Attends la fin ou touche Stop avant de te connecter.")
         return
     await _send_controller_notice(
         CLIENT, controller,
@@ -1156,7 +1158,7 @@ async def _automation_loop(controller: int) -> None:
     """Boucle précise : RUN_TARGET tâches exactement, ou sans limite si RUN_TARGET vaut 0."""
     from telethon.errors import FloodWaitError
 
-    global RUN_ACTIVE, PAUSED, AUTOMATION_TASK, SELECTED_ACCOUNT
+    global RUN_ACTIVE, PAUSED, AUTOMATION_TASK, SELECTED_ACCOUNT, RUN_BROWSER
     tried: set[str] = set()
     continuation = []
     last_account, last_candidates = "", []
@@ -1173,6 +1175,7 @@ async def _automation_loop(controller: int) -> None:
             reason = ("Pseudo Instagram introuvable dans le profil local. "
                       "Vérifie la session avec python -m smm --login instagram.com, puis réessaie.")
             return
+        RUN_BROWSER = automation.TaskBrowser(profiles)
         FLAGGED_ACCOUNTS.clear()
         AUTO_FIX_SENT.clear()
         while RUN_ACTIVE and not STOP_REQUESTED and (not RUN_TARGET or RUN_DONE < RUN_TARGET):
@@ -1259,6 +1262,9 @@ async def _automation_loop(controller: int) -> None:
         cancelled = True
         raise
     finally:
+        if RUN_BROWSER is not None:
+            await RUN_BROWSER.close()
+            RUN_BROWSER = None
         RUN_ACTIVE = False
         AUTOMATION_TASK = None
         SELECTED_ACCOUNT = None
