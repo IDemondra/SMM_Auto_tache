@@ -882,9 +882,16 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         task["skip_reason"] = "Instagram indique que cette page est indisponible."
                         return
                     if _instagram_target(page.url, action) != target:
-                        # Hors permalink, l'accueil ou le texte d'erreur vu sur la page prouvent l'indisponibilité.
+                        # Hors permalink, l'accueil, le profil de l'auteur ou le texte d'erreur prouvent l'indisponibilité.
                         if urlparse(page.url).path in ("", "/"):
                             task["skip_reason"] = "Instagram a renvoyé vers l'accueil : contenu indisponible."
+                            return
+                        # Un permalink Like/Commentaire renvoyé vers le profil de l'auteur = post inaccessible au compte connecté.
+                        path = urlparse(page.url).path.strip("/")
+                        if (action in ("like", "comment") and "/" not in path
+                                and re.fullmatch(r"[A-Za-z0-9_.]{1,30}", path)
+                                and path.casefold() not in ("explore", "direct", "notifications", "settings")):
+                            task["skip_reason"] = "Instagram a renvoyé le post vers le profil de l’auteur : contenu inaccessible."
                             return
                         if await page.get_by_text(_INSTAGRAM_UNAVAILABLE).first.is_visible():
                             task["skip_reason"] = "Instagram indique que cette page est indisponible."
