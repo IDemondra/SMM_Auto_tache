@@ -4,11 +4,11 @@ Le compagnon exécute les tâches sur l’appareil où tu lances `python -m smm`
 
 ## Installation
 
-Décompresse l’archive et ouvre un terminal dans le dossier extrait. Utilise Python 3.10 ou une version plus récente.
-
-Les commandes ci-dessous partent du dossier extrait du ZIP, qui contient `requirements.txt`, `requirements-termux.txt` et le dossier `smm/`. Si tu as cloné le compagnon seul, lance `python -m smm` dans le dossier qui contient `smm.py` et `__main__.py`, quel que soit son nom. Dans ce cas, enlève le préfixe `smm/` des chemins de configuration indiqués ci-dessous.
+Utilise Python 3.10 ou une version plus récente. Sur Android, suis directement le [guide Termux](#sous-termux).
 
 ### Sur ordinateur
+
+Ouvre un terminal dans le dossier qui contient `requirements.txt`, après avoir extrait le ZIP ou cloné le compagnon.
 
 ```sh
 python -m pip install -r requirements.txt
@@ -17,88 +17,156 @@ python -m playwright install chromium
 
 ### Sous Termux
 
-#### Installer le compagnon et Chromium
+Si tout est déjà installé, passe à [l’étape 7 pour lancer le compagnon](#7-lancer-le-compagnon-sur-android). Pour [ajouter un autre compte Instagram](#6-connecter-un-ou-plusieurs-comptes-instagram), ouvre le dossier du compagnon et reprends à l’étape 5.
 
-Installe [Termux](https://github.com/termux/termux-app#installation) sur Android. Pour ouvrir la fenêtre Instagram, installe aussi l’application Android [Termux:X11](https://github.com/termux/termux-x11/releases/tag/nightly) avec l’APK `termux-x11-default-release.apk`. Termux:X11 a besoin de l’application Android et du paquet Termux. [Guide officiel Termux:X11](https://github.com/termux/termux-x11#setup-instructions)
+#### 1. Installer les deux applications sur le téléphone
 
-Mets à jour les paquets de base avant l’installation. Node.js et Chromium ont besoin des bibliothèques système de la même version du dépôt. [Installation des paquets Termux](https://github.com/termux/termux-packages/wiki/Termux-execution-environment#package-dependencies-are-outdated)
+**Termux** sert à saisir les commandes. **Termux:X11** affiche la fenêtre Chromium dans laquelle tu te connectes à Instagram. Pour cette fenêtre, il faut installer l’application Android **et** le paquet de l’étape 2 sur le même téléphone.
+
+1. Installe [Termux](https://github.com/termux/termux-app#installation) si nécessaire, puis ouvre l’application une première fois.
+2. Depuis le navigateur du téléphone, [télécharge l’APK officiel de Termux:X11](https://github.com/termux/termux-x11/releases/download/nightly/termux-x11-default-release.apk). Sur la [page de téléchargement](https://github.com/termux/termux-x11/releases/tag/nightly), le fichier se trouve dans **Assets** et s’appelle `termux-x11-default-release.apk`.
+3. Dans **Téléchargements**, touche l’APK, puis **Installer**. Si Android le demande, autorise temporairement cette source pour l’installation, puis retire l’autorisation.
+4. Vérifie que tu as les deux icônes **Termux** et **Termux:X11**. Ouvre **Termux:X11** et accepte les notifications si Android les demande. L’écran peut indiquer qu’il attend une connexion jusqu’à l’étape 5.
+
+#### 2. Installer les paquets dans Termux
+
+Reviens dans **Termux**. Exécute les lignes dans l’ordre et attends la fin de chaque installation. `x11-repo` donne accès aux paquets graphiques. `termux-x11-nightly` fournit la commande qui relie Chromium à l’application Android.
 
 ```sh
 pkg update
 pkg upgrade
 pkg install x11-repo
-pkg install python python-pip python-greenlet nodejs chromium termux-x11-nightly unzip
+pkg install termux-x11-nightly
+pkg install python python-pip python-greenlet nodejs chromium unzip
 ```
 
-Pour un ZIP téléchargé dans le dossier **Téléchargements**, autorise l’accès aux fichiers quand Android te le demande, puis extrais le compagnon dans le dossier privé de Termux.
+Vérifie que Termux trouve les programmes :
+
+```sh
+command -v termux-x11
+node --version
+chromium-browser --version
+```
+
+La première ligne doit afficher un chemin qui se termine par `/bin/termux-x11`. Les deux autres affichent les versions de Node.js et Chromium. [Guide officiel Termux:X11](https://github.com/termux/termux-x11#setup-instructions)
+
+#### 3. Ouvrir le dossier du compagnon
+
+Si tu utilisais un environnement virtuel, tape `deactivate` ou ouvre une nouvelle session Termux. Choisis ensuite **un seul** des deux cas.
+
+**Tu as déjà le dossier `SMM_Auto_tache`** avec `smm.py` et `__main__.py` :
+
+```sh
+cd ~/SMM_Auto_tache
+```
+
+**Tu viens de télécharger `smm-client.zip`** : autorise d’abord Termux à lire le dossier **Téléchargements**.
 
 ```sh
 termux-setup-storage
-mkdir -p "$HOME/smm-client"
-unzip "$HOME/storage/downloads/smm-client.zip" -d "$HOME/smm-client"
-cd "$HOME/smm-client"
 ```
 
-Si tu as déjà le compagnon, ouvre son dossier (par exemple `cd ~/SMM_Auto_tache`). Si un environnement virtuel est actif, tape `deactivate` ou ouvre une nouvelle session Termux avant de continuer.
+Accepte la demande d’accès aux fichiers sur Android, puis extrais le ZIP dans le dossier privé de Termux :
 
-Depuis le dossier qui contient `requirements-termux.txt`, installe les dépendances une seule fois dans le Python de Termux. Tous tes projets Termux partagent ces versions. Le module natif `greenlet` est déjà fourni par `pkg`.
+```sh
+mkdir -p "$HOME/smm-client"
+unzip "$HOME/storage/downloads/smm-client.zip" -d "$HOME/smm-client"
+cd ~/smm-client
+```
+
+Si tu as déjà extrait le ZIP, `cd ~/smm-client` suffit. Dans les deux cas, `ls requirements-termux.txt` doit afficher le nom du fichier. Reste dans ce dossier pour les commandes suivantes.
+
+#### 4. Installer les dépendances dans le Python de Termux
+
+L’installation est globale pour les projets qui utilisent le Python de Termux. Tu peux garder ton ancien environnement virtuel sur le téléphone. Les sessions Telegram et Instagram restent dans le dossier du compagnon, à côté de `smm.py` pour le dépôt cloné ou dans le sous-dossier `smm/` pour le ZIP.
 
 ```sh
 python -m pip install -r requirements-termux.txt
 python -m pip check
 ```
 
-Le compagnon utilise le Chromium et le Node.js installés par Termux. Le fichier de dépendances fixe [Playwright Termux 1.62.0](https://pypi.org/project/playwright-termux/1.62.0/) pour conserver l’interface Python utilisée par SMM. Cette installation utilise le paquet `chromium` de `pkg` et son lanceur `chromium-browser`. [Paquet Chromium de Termux](https://github.com/termux/termux-packages/tree/master/x11-packages/chromium)
+Le résultat attendu de `pip check` est `No broken requirements found.` Tu peux ensuite relancer SMM sans réinstaller les dépendances. [Playwright Termux 1.62.0](https://pypi.org/project/playwright-termux/1.62.0/) utilise le Chromium et le Node.js installés par `pkg`, qui fournit aussi le module natif `greenlet`.
 
-#### Ouvrir Chromium et connecter Instagram
+#### 5. Démarrer l’affichage de Chromium
 
-Depuis le dossier du compagnon, démarre l’affichage. Si ton serveur Termux:X11 tourne déjà sur `:1`, exporte simplement `DISPLAY`.
+Si le compagnon tourne déjà, termine la tâche en cours et arrête-le avec `Ctrl+C` avant d’ouvrir un profil depuis le terminal. Dans **Termux**, lance :
 
 ```sh
 termux-x11 :1 &
 export DISPLAY=:1
+```
+
+La première ligne démarre le serveur d’affichage. Si celui-ci tourne déjà sur `:1`, seule la ligne `export DISPLAY=:1` est nécessaire. Garde ce terminal ouvert : la fenêtre apparaît au lancement de la commande de connexion de l’étape 6.
+
+#### 6. Connecter un ou plusieurs comptes Instagram
+
+**Un seul compte** : ouvre le profil Instagram par défaut.
+
+```sh
 python -m smm --login instagram.com
 ```
 
-Ouvre l’application **Termux:X11** sur ton téléphone pour voir la fenêtre Chromium. Connecte-toi à ton compte Instagram dans cette fenêtre. Si tu as besoin d’un nouveau compte, choisis **S’inscrire** sur la page Instagram et termine les étapes de confirmation dans le navigateur.
+**Plusieurs comptes** : utilise `python -m smm --login instagram.com:pseudo` pour chaque compte. Remplace `pseudo` par le vrai nom d’utilisateur, sans `@`. Si ton premier compte est déjà connecté dans le profil par défaut, commence directement par le compte à ajouter.
 
-Quand ton compte Instagram est ouvert, reviens au terminal **Termux** et appuie sur **Entrée**. SMM ferme Chromium et conserve la session dans `smm/sessions/instagram/`. Ensuite, les tâches peuvent tourner avec Chromium sans fenêtre grâce au réglage `"headless": true` par défaut. Pour ouvrir la fenêtre via **Authentification** dans DemondraBot, démarre SMM depuis le terminal où `DISPLAY` est défini.
-
-#### Ajouter un profil Instagram distinct
-
-Copie le modèle seulement si tu n’as pas encore de configuration personnalisée. Ouvre ensuite le fichier avec ton éditeur. Voici les commandes avec `nano`.
+Exemple pour `@alice` :
 
 ```sh
-test -f smm/config.json || cp smm/config.example.json smm/config.json
-pkg install nano
-nano smm/config.json
+python -m smm --login instagram.com:alice
 ```
 
-Dans le tableau `logins`, duplique l’entrée Instagram en gardant ses sélecteurs, son adresse de connexion et ses noms de cookies. Dans la copie, ajoute `account` et donne un chemin distinct à `user_data_dir` et à `cookies_file`. Adapte ces trois champs au pseudo du nouveau compte.
+**Après chaque commande**, suis ces étapes avant de passer au compte suivant :
 
-```json
-{
-  "account": "mon_deuxieme_compte",
-  "user_data_dir": "sessions/instagram-mon_deuxieme_compte",
-  "cookies_file": "sessions/instagram-mon_deuxieme_compte_cookies.json"
-}
-```
+1. Ouvre **Termux:X11** sur le téléphone. Dans Chromium, connecte-toi au compte choisi ou touche **S’inscrire** pour en créer un. Termine les vérifications demandées par Instagram.
+2. Vérifie le pseudo affiché dans Instagram. Reviens dans **Termux** et appuie sur **Entrée** pour enregistrer la session. Attends la fermeture de Chromium et le retour de l’invite de commande.
+3. Dans [SMM Kingdom](https://t.me/SmmKingdomTasksBot), envoie `/start` et enregistre le même pseudo dans le menu Instagram.
 
-Lance ensuite la connexion pour ce profil pendant que Termux:X11 tourne. Saisis le compte voulu dans la fenêtre, puis confirme dans le terminal.
+Ensuite, pour `@bob`, lance cette commande et répète les trois étapes :
 
 ```sh
-DISPLAY=:1 python -m smm --login instagram.com:mon_deuxieme_compte
+python -m smm --login instagram.com:bob
 ```
 
-Dans ton chat avec [SMM Kingdom](https://t.me/SmmKingdomTasksBot), envoie `/start` et suis le menu Instagram pour enregistrer ce même pseudo. Répète les deux étapes pour chaque compte que tu souhaites utiliser. Laisse `SMM_ACCOUNT_USERNAME` vide pour permettre la rotation entre les profils configurés.
+Pour chaque nouveau pseudo, SMM ajoute automatiquement une entrée dans `config.json` et utilise un dossier de session distinct, par exemple `sessions/instagram-alice/` et `sessions/instagram-bob/`. Relancer la commande avec le même pseudo rouvre son profil. Pour un troisième compte, répète la commande avec son pseudo. Laisse `SMM_ACCOUNT_USERNAME` vide pour que le compagnon puisse utiliser plusieurs profils.
 
-#### Vérifier Termux avant le premier lancement
+#### 7. Lancer le compagnon sur Android
 
-Commence par vérifier le navigateur sans ouvrir de site ni utiliser tes comptes.
+Si tu n’as pas encore accès à [DemondraBot](https://t.me/DemondraBot), envoie `/start` et suis les instructions pour le PIN.
+
+Ouvre **Termux** et choisis le bloc correspondant à ton installation. La commande `python -m smm` démarre en mode réel par défaut.
+
+**Dossier `SMM_Auto_tache` :**
 
 ```sh
-node --version
-chromium-browser --version
+cd ~/SMM_Auto_tache
+python -m smm
+```
+
+**ZIP extrait dans `smm-client` :**
+
+```sh
+cd ~/smm-client
+python -m smm
+```
+
+À la première connexion Telegram, saisis ton numéro et ton code uniquement dans le terminal. Laisse Termux ouvert, renvoie `/start` à DemondraBot avec le même compte et vérifie tes comptes Instagram dans **📊 Mon statut**.
+
+Les tâches utilisent Chromium sans fenêtre par défaut (`"headless": true`). La vue mobile est automatique avec `"mobile": null`. Pour ouvrir une fenêtre avec **🔐 Authentification** ou **➕ Ajouter un compte Instagram** depuis Telegram, effectue l’étape 5 dans ce terminal avant de lancer `python -m smm`.
+
+En [veille profonde](https://developer.android.com/training/monitoring-device-state/doze-standby), Android peut couper le réseau ou suspendre Termux. Après 90 secondes sans confirmation, l’autorisation temporaire expire. Au réveil, relance le compagnon si nécessaire. Ton PIN déjà validé reste acquis tant que l’administrateur conserve ton accès.
+
+#### Dépannage sous Termux
+
+| Symptôme | Vérification |
+| --- | --- |
+| `termux-x11: command not found` | Dans Termux, lance `pkg install x11-repo` puis `pkg install termux-x11-nightly`. |
+| Aucune icône Termux:X11 sur le téléphone | Installe l’APK Android de l’étape 1. |
+| Chromium ne s’affiche pas | Vérifie que `echo "$DISPLAY"` affiche `:1` dans le terminal qui lance SMM. Reprends les étapes 5 et 6, puis ouvre l’application Termux:X11. |
+| `No module named smm` | Reviens dans le dossier qui contient `requirements-termux.txt` et relance `python -m smm`. |
+| `RecursionError` dans `smm.py` avec une ancienne version | Mets à jour le lanceur. En attendant, si le dossier est `~/SMM_Auto_tache` et contient `__main__.py`, fais `cd ~` puis `python -m SMM_Auto_tache`. |
+
+Pour tester Chromium **sans fenêtre**, sans ouvrir de site ni utiliser tes comptes, exécute ce bloc depuis le dossier du compagnon. Le résultat attendu est `Chromium prêt`. Ce test est indépendant de l’affichage Termux:X11.
+
+```sh
 python - <<'PY'
 import asyncio
 from playwright.async_api import async_playwright
@@ -117,31 +185,6 @@ async def verifier():
 asyncio.run(verifier())
 PY
 ```
-
-Après avoir validé ton PIN dans DemondraBot et connecté Instagram, lance le compagnon en lecture seule et vérifie **📊 Mon statut**.
-
-```sh
-SMM_DRY_RUN=true python -m smm
-```
-
-À la première connexion Telegram, saisis ton numéro et le code Telegram dans le terminal. Une fois le statut vérifié, arrête la console avec `Ctrl+C` et lance les tâches depuis le même dossier.
-
-```sh
-SMM_DRY_RUN=false python -m smm
-```
-
-#### Relancer le compagnon sur Android
-
-Ouvre Termux et lance le compagnon depuis son dossier. Si tu as cloné le dépôt dans `~/SMM_Auto_tache`, remplace la première ligne par `cd ~/SMM_Auto_tache`.
-
-```sh
-cd ~/smm-client
-python -m smm
-```
-
-Laisse cette session Termux ouverte, puis renvoie `/start` à DemondraBot avec le même compte Telegram. La vue mobile est automatique avec `"mobile": null`.
-
-En [veille profonde](https://developer.android.com/training/monitoring-device-state/doze-standby), Android peut couper le réseau ou suspendre Termux. Après 90 secondes sans confirmation, l’autorisation temporaire expire. Au réveil, relance le compagnon si nécessaire. Ton PIN déjà validé reste acquis tant que l’administrateur conserve ton accès.
 
 ## Connexion
 
