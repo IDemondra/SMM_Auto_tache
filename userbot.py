@@ -26,6 +26,7 @@ import time
 from collections import Counter
 from contextlib import closing
 from datetime import datetime, timezone
+from itertools import chain
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
@@ -169,20 +170,52 @@ def _flatten_buttons(msg) -> list:
     return out
 
 
+def _telegram_urls(msg, text: str):
+    """Repérer le libellé d'un lien sans masquer les autres URL du message."""
+    spans = []
+    entities = getattr(msg, "entities", None) or ()
+    for item in chain(entities, _flatten_buttons(msg), automation.URL_RE.finditer(text)):
+        visible = isinstance(item, re.Match)
+        raw = item.group() if visible else getattr(item, "url", None)
+        if not isinstance(raw, str) or not raw:
+            continue
+        url = automation._clean_url(raw)
+        if not automation.login_profile_for(url, CFG):
+            continue
+        key = automation._task_url_key(url)
+        # Une barre finale, une requête ou un fragment délimite déjà le pseudo.
+        open_path = not url.endswith("/") and "?" not in url and "#" not in url
+        if not visible:
+            offset, length = getattr(item, "offset", None), getattr(item, "length", None)
+            if isinstance(offset, int) and isinstance(length, int) and offset >= 0 and length > 0:
+                spans.append((offset, offset + length, key))
+        elif open_path and spans:
+            # Telegram compte les positions en unités UTF-16, notamment après un emoji.
+            start = len(text[:item.start()].encode("utf-16-le")) // 2
+            end = start + len(url.encode("utf-16-le")) // 2
+            if any(left <= start and end <= right and target != key and target.startswith(key)
+                   for left, right, target in spans):
+                continue
+        suffix = raw[len(url):]
+        preview = open_path and key.startswith("instagram.com/profile/") and ("…" in suffix or "..." in suffix)
+        yield key, url, preview
+
+
 def extract_task_urls(msg) -> list:
     text = comments.message_text(msg) or getattr(msg, "caption", None) or ""
     if _COMPLETION_RECEIPT_RE.match(text) or distributor_account_status(text) or comments.standalone_text(msg):
         return []
-    items = list(getattr(msg, "entities", None) or ()) + _flatten_buttons(msg)
-    urls = [getattr(item, "url", None) for item in items]
-    urls.extend(automation.URL_RE.findall(text))
     by_key: dict[str, str] = {}
-    for url in dict.fromkeys(automation._clean_url(u) for u in urls if isinstance(u, str)):
-        if not automation.login_profile_for(url, CFG):
-            continue
-        key = automation._task_url_key(url)
-        if key not in by_key or len(url) < len(by_key[key]):
+    previews = set()
+    for key, url, preview in _telegram_urls(msg, text):
+        if preview:
+            previews.add(key)
+        elif key not in by_key or len(url) < len(by_key[key]):
             by_key[key] = url
+    # Un aperçu seul ne permet pas de reconstituer le pseudo manquant.
+    for prefix in previews:
+        if not any(key.startswith(prefix) for key in by_key):
+            return []
     return _single_task_url(by_key, text)
 
 
