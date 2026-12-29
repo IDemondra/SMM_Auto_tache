@@ -26,7 +26,8 @@ log = logging.getLogger("bot")
 
 
 def _clean_url(url: str) -> str:
-    return url.strip().rstrip(').,;!?>]\"\'…')
+    # Le texte Telegram peut accoler au lien de la ponctuation et des marques invisibles.
+    return url.strip().rstrip(").,;:!?>]\"'…\u200b\u200e\u200f\ufeff")
 
 
 def _task_url_key(url: str) -> str:
