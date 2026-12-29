@@ -324,6 +324,10 @@ class MissingActionButton(RuntimeError):
     """Aucun bouton principal identifiable avant le clic."""
 
 
+class UnconfirmedClick(RuntimeError):
+    """Le clic a été effectué mais l'état attendu ne s'est pas confirmé."""
+
+
 async def _run_step(page, step: dict) -> str | None:
     result = None
     if "wait" in step:
@@ -356,7 +360,7 @@ async def _run_step(page, step: dict) -> str | None:
                         break
                     await page.wait_for_timeout(500)
                 else:
-                    raise RuntimeError(f"Clic {label} effectué, résultat non confirmé.")
+                    raise UnconfirmedClick(f"Clic {label} effectué, résultat non confirmé.")
     if "click_selector" in step:
         await page.locator(str(step["click_selector"])).first.click(timeout=15000)
     if "fill_selector" in step:
@@ -952,7 +956,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         if result in _REQUESTED:
                             task["requested"] = True
                 completed = True
-            except (MissingActionButton, comments.CommentUnavailable) as error:
+            except (MissingActionButton, UnconfirmedClick, comments.CommentUnavailable) as error:
                 if not can_skip:
                     raise
                 task["skip_reason"] = str(error)
