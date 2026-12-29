@@ -10,6 +10,7 @@ from .messages import SMM_ACCESS_PREFIX, SMM_ACCESS_TTL
 
 CHECK_INTERVAL = SMM_ACCESS_TTL // 3
 CHECK_TIMEOUT = 12
+OFFLINE_TIMEOUT = 600  # coupure serveur tolérée avant abandon (redéploiement Docker inclus)
 UNAVAILABLE = ("DemondraBot ne confirme plus l’accès. Vérifie la connexion et le mode inline "
                "du bot, puis relance python -m smm.")
 REVOKED = "Accès SMM retiré. Pour demander un nouvel accès, envoie /code à @DemondraBot."
@@ -66,22 +67,32 @@ class CompanionAccess:
 
     async def watch(self) -> str:
         delay = CHECK_INTERVAL
-        while self.active:
-            await asyncio.sleep(min(delay, self.deadline - _clock()))
-            if not self.active:
-                break
+        unreachable_since = None
+        while not self.revoked.is_set():
+            remaining = self.deadline - _clock()
+            if remaining > 0:
+                unreachable_since = None
+                await asyncio.sleep(min(delay, remaining))
+            else:
+                # Coupure serveur/redéploiement : réessayer, sans abandonner le processus,
+                # jusqu'à OFFLINE_TIMEOUT ; le serveur accepte ensuite la même instance.
+                if unreachable_since is None:
+                    unreachable_since = _clock()
+                elif _clock() - unreachable_since > OFFLINE_TIMEOUT:
+                    return UNAVAILABLE
+                await asyncio.sleep(delay)
             started = _clock()
-            status = await self._check("renew", min(CHECK_TIMEOUT, self.deadline - started))
+            status = await self._check("renew", CHECK_TIMEOUT)
             if status in ("denied", "revoked"):
                 self.revoked.set()
                 return REVOKED
             if status in ("busy", "expired"):
                 self.deadline = 0
                 return "Session du compagnon expirée. Relance python -m smm."
-            if status == "ok" and self.active:
+            if status == "ok":
                 self.deadline = started + SMM_ACCESS_TTL
             delay = min(CHECK_INTERVAL, 5) if status is None else CHECK_INTERVAL
-        return REVOKED if self.revoked.is_set() else UNAVAILABLE
+        return REVOKED
 
     async def close(self) -> None:
         self.deadline = 0

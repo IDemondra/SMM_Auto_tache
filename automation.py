@@ -379,6 +379,27 @@ async def _run_step(page, step: dict) -> str | None:
     return result
 
 
+def _instagram_story_username(url: str) -> str | None:
+    match = re.fullmatch(r"/stories/([A-Za-z0-9_.]+)(?:/[^/]+)?/?", urlparse(url).path)
+    return match.group(1).lower() if match else None
+
+
+async def _view_all_stories(page, cfg: dict) -> None:
+    """Avance dans les stories (flèche droite) jusqu'à la fermeture du viewer."""
+    deadline = time.monotonic() + float(cfg.get("story_view_timeout_seconds", 120))
+    viewer = page.locator('[role="dialog"]')
+    appeared = False
+    while time.monotonic() < deadline:
+        visible = await viewer.count() > 0 and await viewer.first.is_visible()
+        if visible:
+            appeared = True
+            await page.keyboard.press("ArrowRight")
+        elif appeared:
+            return
+        await page.wait_for_timeout(1000)
+    raise UnconfirmedClick("Stories non confirmées : le viewer ne s'est pas terminé.")
+
+
 def _domain_core(domain: str) -> str:
     dom = str(domain or "").lower().removeprefix("www.")
     return dom[:-4] if dom.endswith(".com") else dom
@@ -943,6 +964,10 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     await comments.publish(page, task["url"], comment_text, db=comment_db,
                                            profile=profile_key(prof), allowed=task["comment_allowed"])
                     task["comment_confirmed"] = True
+                elif (not visit_only and _instagram_story_username(task["url"])
+                        and not task.get("instruction_steps")
+                        and not (task.get("scenario") or {}).get("steps")):
+                    await _view_all_stories(page, cfg)
                 elif not visit_only:
                     for txt in cfg.get("generic_click_texts", []):
                         try:

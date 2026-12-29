@@ -199,6 +199,11 @@ def _single_task_url(urls, text):
     """Un seul lien à retenir quand le message mélange un post et un profil."""
     if len(urls) <= 1:
         return urls
+    if re.search(r"\bstor(?:y|ies)\b", text or "", re.I):
+        stories = [u for u in urls if automation._task_url_key(u).startswith("instagram.com/stories/")]
+        usernames = {automation._task_url_key(u).split("/")[2] for u in stories}
+        if len(usernames) == 1:
+            return [min(stories, key=len)]
     if _FOLLOW_ACTION_RE.search(text or ""):
         wanted = [u for u in urls if automation._task_url_key(u).startswith("instagram.com/profile/")]
     elif comments.is_task(text or "") or re.search(
