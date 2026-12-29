@@ -17,7 +17,8 @@ SMM_TASK_TYPES = {
     "like": frozenset({"like"}),
     "both": frozenset({"follow", "like"}),
     "comment": frozenset({"comment"}),
-    "all": frozenset({"follow", "like", "comment"}),
+    "story": frozenset({"story"}),
+    "all": frozenset({"follow", "like", "comment", "story"}),
 }
 SMM_AUTH_NETWORKS = {"instagram.com": "Instagram"}
 SMM_AUTH_PREFIX = "DemondraBot · 🔐 Connecter "
@@ -69,6 +70,8 @@ def automation_summary(counts: dict[str, int], target: int, reason: str) -> str:
     labels = {"comment": "commentaire", "like": "like", "follow": "follow"}
     if counts.get("visit"):
         labels["visit"] = "visite"
+    if counts.get("story"):
+        labels["story"] = "stories"
     details = []
     for action, label in labels.items():
         count = counts.get(action, 0)

@@ -224,6 +224,8 @@ def guess_action(text: str, url: str) -> str:
         return "like"
     if re.search(r"\b(visit|visite|visiter)\b", low):
         return "visit"
+    if automation._instagram_story_username(url):
+        return "story"
     path = urlparse(url).path.strip("/")
     if automation._matches_domain(automation.web_host(url, secure=True), "instagram.com") and path and "/" not in path:
         return "follow"  # profil instagram.com/<compte>
@@ -1181,8 +1183,10 @@ def _status_detail_lines(connected: list[str]) -> list[str]:
         lines.append("Tâches : Like seulement")
     elif TASK_TYPES == SMM_TASK_TYPES["comment"]:
         lines.append("Tâches : commentaires Instagram")
+    elif TASK_TYPES == SMM_TASK_TYPES["story"]:
+        lines.append("Tâches : stories Instagram")
     elif TASK_TYPES == SMM_TASK_TYPES["all"]:
-        lines.append("Tâches : Follow, Like et commentaires Instagram")
+        lines.append("Tâches : Follow, Like, commentaires et stories Instagram")
     if RUN_TARGET:
         etat = "en cours" if RUN_ACTIVE else "terminée" if RUN_DONE >= RUN_TARGET else "arrêtée"
         lines.append(f"Automatisation : {etat} {RUN_DONE}/{RUN_TARGET}")
