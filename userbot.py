@@ -895,12 +895,19 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     candidates = list({_account_label_key(label): label
                        for label in _matching_accounts(available, profiles, domain)}.values())
     excluded = {_account_label_key(label) for label in exclude_labels}
+    if RUN_ACTIVE and len(candidates) > 1:
+        if not excluded:
+            random.shuffle(candidates)
+        else:
+            # Le distributeur peut renvoyer son ordre initial à chaque sélection.
+            order = {_account_label_key(label): i for i, label in enumerate(previous_candidates)}
+            candidates.sort(key=lambda label: order.get(_account_label_key(label), len(order)))
     remaining = [label for label in candidates if _account_label_key(label) not in excluded]
     if latest_status == "review" and len(remaining) > 1:
         latest_text = comments.message_text(incoming[0])
         remaining = [label for label in remaining if not distributor_account_status(latest_text, label)]
     remaining = [label for label in remaining if _account_label_key(label) not in FLAGGED_ACCOUNTS]
-    account = (random.choice(remaining) if RUN_ACTIVE else remaining[0]) if remaining else ""
+    account = remaining[0] if remaining else ""
     step3 = []
     if account and not STOP_REQUESTED:
         SELECTED_ACCOUNT = profiles.get(_account_label_key(account)) or _account_key_for(domain, account)
@@ -1297,6 +1304,13 @@ async def _task_replies(entity, after: int, before_proof: int | None) -> list | 
     return [] if STOP_REQUESTED or (RUN_TARGET and RUN_DONE >= RUN_TARGET) else None
 
 
+async def _wait_while_running(seconds: int) -> None:
+    """Laisser Stop interrompre une pause sans annuler une tâche en cours."""
+    deadline = time.monotonic() + seconds
+    while RUN_ACTIVE and not STOP_REQUESTED and (remaining := deadline - time.monotonic()) > 0:
+        await asyncio.sleep(min(0.5, remaining))
+
+
 async def _automation_loop(controller: int) -> None:
     """Boucle précise : RUN_TARGET tâches exactement, ou sans limite si RUN_TARGET vaut 0."""
     from telethon.errors import FloodWaitError
@@ -1340,9 +1354,7 @@ async def _automation_loop(controller: int) -> None:
                 except FloodWaitError as error:
                     SELECTED_ACCOUNT = None
                     log.info("Telegram demande une attente de %s s.", error.seconds)
-                    deadline = time.monotonic() + max(1, error.seconds)
-                    while RUN_ACTIVE and not STOP_REQUESTED and time.monotonic() < deadline:
-                        await asyncio.sleep(min(0.5, max(0, deadline - time.monotonic())))
+                    await _wait_while_running(max(1, error.seconds))
                     continue
                 except Exception as error:
                     SELECTED_ACCOUNT = None
@@ -1357,6 +1369,7 @@ async def _automation_loop(controller: int) -> None:
                 break
             if chosen:
                 last_account, last_candidates = chosen, candidates
+                tried.add(_account_label_key(chosen))
                 unavailable = next((status for msg in steps
                                     if (status := distributor_account_status(comments.message_text(msg), chosen))), None)
                 if unavailable:
@@ -1398,12 +1411,12 @@ async def _automation_loop(controller: int) -> None:
             if continuation:
                 continue
             SELECTED_ACCOUNT = None
-            if chosen:
-                tried.add(_account_label_key(chosen))
             candidates = candidates or last_candidates
             if candidates and all(_account_label_key(label) in tried for label in candidates):
+                delay = random.randint(20, 60)
+                log.info("Tour terminé. Pause de %d s avant le prochain passage.", delay)
+                await _wait_while_running(delay)
                 tried.clear()
-                log.info("Tour des comptes terminé. Nouveau tirage.")
             elif not chosen:
                 await asyncio.sleep(1)
     except asyncio.CancelledError:

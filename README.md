@@ -208,7 +208,9 @@ En lançant l’automatisation, le compagnon relève le pseudo du compte connect
 
 Pour tourner sur plusieurs comptes Instagram, ajoute-les au fur et à mesure, sans limite : bouton **➕ Ajouter un compte Instagram** dans DemondraBot, ou `python -m smm --login instagram.com:<pseudo>` dans le terminal. Le compagnon crée le profil (dossier `sessions/instagram-<pseudo>` et entrée dans `config.json`) et l’utilise ensuite dans la rotation. Connecte chaque compte une fois dans sa fenêtre. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon.
 
-Si SMM Kingdom annonce qu’un compte est en vérification 🟡 ou sans tâche, le compagnon tire au sort un des profils encore disponibles pour ce tour. Quand tous les profils ont été essayés, un nouveau tour commence avec la progression déjà acquise.
+À chaque tour, le compagnon mélange les comptes disponibles et les essaie une fois chacun. Si SMM Kingdom annonce qu’un compte est en vérification 🟡 ou sans tâche, il passe au suivant.
+
+Une fois le tour terminé, le compagnon attend entre **20 et 60 secondes** avant de mélanger à nouveau les comptes. Avec un seul compte, il attend aussi entre deux passages et reprend directement ce compte. **Stop** interrompt la pause. La progression est conservée et la recherche se termine dès que l’objectif est atteint.
 
 Pendant l’automatisation, **⏹ Stop** remplace **🤖 Automatisation SMM** dans le clavier Telegram. Une tâche déjà lancée peut se terminer. Le bilan indique le total réalisé sur l’objectif, ou le total seul en mode illimité, puis le nombre de commentaires, de likes et de follows. Le bouton de démarrage revient avec le bilan.
 
