@@ -12,7 +12,7 @@ import sys
 import time
 from contextlib import AsyncExitStack, asynccontextmanager, closing
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlparse
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse
 
 from . import comments
 
@@ -37,12 +37,13 @@ def _task_url_key(url: str) -> str:
         host = host[2:]
     path = parsed.path or "/"
     if host == "instagram.com":
+        path = unquote(path)
         post = re.search(r"/(?:p|reel|tv)/([^/]+)", path)
         if post:
-            return f"instagram.com/post/{post.group(1)}"
+            return f"instagram.com/post/{post.group(1).rstrip('.')}"
         segments = [s for s in path.split("/") if s]
         if segments:
-            profile = segments[0].lstrip("@")
+            profile = segments[0].lstrip("@").rstrip(".")
             if (re.fullmatch(r"[A-Za-z0-9_.]{1,30}", profile)
                     and profile.casefold() not in ("p", "reel", "tv", "explore", "direct", "accounts",
                                                    "stories", "reels", "notifications", "settings")):

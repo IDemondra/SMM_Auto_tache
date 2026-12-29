@@ -1293,7 +1293,7 @@ async def start_auth(domain: str, label: str, controller: int, account=None) -> 
 
 async def _task_replies(entity, after: int, before_proof: int | None) -> list | None:
     """Attend la tâche suivante ou l’annonce de fin, sans renvoyer le menu Tasks."""
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + (120 if before_proof is not None else 20)
     tasks = []
     no_tasks = False
     while not STOP_REQUESTED and (not RUN_TARGET or RUN_DONE < RUN_TARGET) \
@@ -1438,6 +1438,8 @@ async def _automation_loop(controller: int) -> None:
             reason = "Objectif atteint."
         elif STOP_REQUESTED:
             reason = "Arrêt demandé."
+        if not cancelled:
+            log.info("Automatisation terminée : %s", reason)
         final = automation_summary(RUN_COUNTS, RUN_TARGET, reason)
         if CLIENT is not None and not cancelled:
             # Le bot construit le clavier du bilan avec le dernier état reçu.
