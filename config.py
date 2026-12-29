@@ -32,7 +32,6 @@ def load_config(base: Path, *, fallback: Path | None = None) -> dict:
         "main_domain": "",
         "visit_wait_seconds": 2,
         "task_timeout_seconds": 180,
-        "browser": "chromium",
         "mobile": None,  # None = auto (Termux détecté), true/false force la vue
         "screenshot_on_success": True,
         "inter_task_delay_max_seconds": 0,

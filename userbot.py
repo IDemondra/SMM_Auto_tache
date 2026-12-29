@@ -170,50 +170,38 @@ def _flatten_buttons(msg) -> list:
 
 
 def extract_task_urls(msg) -> list:
-    text = _message_text(msg) or getattr(msg, "caption", None) or ""
+    text = comments.message_text(msg) or getattr(msg, "caption", None) or ""
     if _COMPLETION_RECEIPT_RE.match(text) or distributor_account_status(text) or comments.standalone_text(msg):
         return []
-    urls: list = []
-    for e in getattr(msg, "entities", None) or []:
-        u = getattr(e, "url", None)
-        if u:
-            urls.append(u)
-    for b in _flatten_buttons(msg):
-        u = getattr(b, "url", None)
-        if u:
-            urls.append(u)
-    urls += automation.URL_RE.findall(text)
-    seen: list = []
-    indexes: dict[str, int] = {}
-    for u in urls:
-        u = automation._clean_url(u)
-        key = automation._task_url_key(u)
-        if not automation.login_profile_for(u, CFG):
+    items = list(getattr(msg, "entities", None) or ()) + _flatten_buttons(msg)
+    urls = [getattr(item, "url", None) for item in items]
+    urls.extend(automation.URL_RE.findall(text))
+    by_key: dict[str, str] = {}
+    for url in dict.fromkeys(automation._clean_url(u) for u in urls if isinstance(u, str)):
+        if not automation.login_profile_for(url, CFG):
             continue
-        if key not in indexes:
-            indexes[key] = len(seen)
-            seen.append(u)
-        elif len(u) < len(seen[indexes[key]]):
-            seen[indexes[key]] = u
-    return _single_task_url(seen, text)
+        key = automation._task_url_key(url)
+        if key not in by_key or len(url) < len(by_key[key]):
+            by_key[key] = url
+    return _single_task_url(by_key, text)
 
 
-def _single_task_url(urls, text):
+def _single_task_url(by_key: dict[str, str], text: str) -> list[str]:
     """Un seul lien à retenir quand le message mélange un post et un profil."""
+    urls = list(by_key.values())
     if len(urls) <= 1:
         return urls
-    if re.search(r"\bstor(?:y|ies)\b", text or "", re.I):
-        stories = [u for u in urls if automation._task_url_key(u).startswith("instagram.com/stories/")]
-        usernames = {automation._task_url_key(u).split("/")[2].casefold() for u in stories}
-        if len(usernames) == 1:
-            return [min(stories, key=len)]
-    if _FOLLOW_ACTION_RE.search(text or ""):
-        wanted = [u for u in urls if automation._task_url_key(u).startswith("instagram.com/profile/")]
-    elif comments.is_task(text or "") or re.search(
-            r"\b(like|j['’]aime)\b", automation.URL_RE.sub("", text or ""), re.I):
-        wanted = [u for u in urls if automation._task_url_key(u).startswith("instagram.com/post/")]
+    if re.search(r"\bstor(?:y|ies)\b", text, re.I):
+        stories = [key for key in by_key if key.startswith("instagram.com/stories/")]
+        if len({key.split("/")[2].casefold() for key in stories}) == 1:
+            return [min((by_key[key] for key in stories), key=len)]
+    if _FOLLOW_ACTION_RE.search(text):
+        prefix = "instagram.com/profile/"
+    elif comments.is_task(text) or re.search(r"\b(like|j['’]aime)\b", automation.URL_RE.sub("", text), re.I):
+        prefix = "instagram.com/post/"
     else:
         return urls
+    wanted = [url for key, url in by_key.items() if key.startswith(prefix)]
     return wanted if len(wanted) == 1 else urls
 
 
@@ -439,7 +427,7 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
             return "failed"
         key = (DISTRIBUTOR_ID, msg.id, url)
         PENDING_PROOF[key] = (shot, time.monotonic() + 600, AUTOMATION_TASK)
-        if _FOLLOW_ACTION_RE.search(_message_text(msg)):
+        if _FOLLOW_ACTION_RE.search(comments.message_text(msg)):
             sent = await _send_proof(msg, key=key)
             return "proof" if sent is True else "skip" if sent == "skip" else "failed"
 
@@ -514,7 +502,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
     await _process_flagged([msg])
     if getattr(msg, "out", False) or comments.standalone_text(msg):
         return  # nos propres envois (navigation) : pas une tâche
-    text = _message_text(msg) or getattr(msg, "caption", None) or ""
+    text = comments.message_text(msg) or getattr(msg, "caption", None) or ""
     urls = extract_task_urls(msg)
     if DRY_RUN:
         for url in urls:
@@ -659,9 +647,9 @@ async def send_and_wait(client, entity, text: str, timeout: float = 20, interval
             return []
         msgs = await client.get_messages(entity, limit=5)
         new = [m for m in msgs if getattr(m, "id", 0) > before and not getattr(m, "out", False)
-               and not _COMPLETION_RECEIPT_RE.match(_message_text(m))]
+               and not _COMPLETION_RECEIPT_RE.match(comments.message_text(m))]
         if new:
-            if RUN_ACTIVE and all(getattr(m, "photo", None) and not _message_text(m).strip()
+            if RUN_ACTIVE and all(getattr(m, "photo", None) and not comments.message_text(m).strip()
                                   and not getattr(m, "buttons", None) for m in new):
                 raise UnresolvedFollow("SMM Kingdom a répondu par une image seule. Vérifie la conversation.")
             return list(reversed(new))
@@ -681,12 +669,8 @@ _ACCOUNT_LABEL_RE = re.compile(r"@?[A-Za-z0-9_.-]+")
 _ACCOUNT_LINE_RE = re.compile(r"[✅💎]\s*@?([\w.\-]+)|@?([\w.\-]+)\s*\(?/remove_\d+\)?")
 
 
-def _message_text(msg) -> str:
-    return getattr(msg, "raw_text", None) or getattr(msg, "text", None) or ""
-
-
 def _is_account_prompt(msg) -> bool:
-    return bool(_ACCOUNT_PROMPT_RE.search(_message_text(msg)))
+    return bool(_ACCOUNT_PROMPT_RE.search(comments.message_text(msg)))
 
 
 def _account_label_key(label: str) -> str:
@@ -733,7 +717,7 @@ async def _rotation_profiles(domain: str | None) -> dict[str, str]:
 def _remember_flagged(messages) -> None:
     """Mémorise les comptes signalés par le distributeur ; un /fix_<pseudo> sortant les débloque."""
     for msg in sorted(messages or [], key=lambda item: getattr(item, "id", 0)):
-        text = _message_text(msg)
+        text = comments.message_text(msg)
         if getattr(msg, "out", False):
             for pseudo in re.findall(r"/fix_([\w.\-]+)", text, re.I):
                 FLAGGED_ACCOUNTS.discard(pseudo.casefold())
@@ -748,7 +732,7 @@ async def _process_flagged(messages) -> None:
     _remember_flagged(ordered)
     active = {}
     for msg in ordered:
-        text = _message_text(msg)
+        text = comments.message_text(msg)
         if getattr(msg, "out", False):
             for pseudo in re.findall(r"/fix_([\w.\-]+)", text, re.I):
                 active.pop(pseudo.casefold(), None)
@@ -788,7 +772,7 @@ def _detected_distributor_accounts(messages, domain: str) -> list[str]:
     found: dict[str, str] = {}
     current = None
     for msg in messages or []:
-        for raw in _message_text(msg).splitlines():
+        for raw in comments.message_text(msg).splitlines():
             line = raw.strip()
             heading = headings.get(line.rstrip(":").strip().casefold())
             if heading:
@@ -816,7 +800,7 @@ def _resume_follow(recent, profiles):
     """Une relance du menu ou une image sans légende peut masquer le Follow encore ouvert."""
     reminder = False
     for i, msg in enumerate(recent):  # du plus récent au plus ancien
-        text = _message_text(msg).strip()
+        text = comments.message_text(msg).strip()
         if getattr(msg, "out", False):
             if text in ("📝Tasks📝", "Instagram"):
                 continue
@@ -837,7 +821,7 @@ def _resume_follow(recent, profiles):
                 raise UnresolvedFollow("Le compte du Follow en attente n’est plus connecté. Vérifie SMM Kingdom.")
             # Tâche arrivée entre deux lectures : le pseudo envoyé juste avant doit être identifiable.
             if reminder and i + 1 < len(recent) and getattr(recent[i + 1], "out", False):
-                label = _account_label_key(_message_text(recent[i + 1]))
+                label = _account_label_key(comments.message_text(recent[i + 1]))
                 if label in profiles and db_new_task(msg.id, urls[0], "follow", account=profiles[label]):
                     return msg, label
             if reminder:
@@ -869,20 +853,20 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
             return ([], [], queued), "", []
     step1, step2 = [], []
     current_network = None
-    latest_status = (distributor_account_status(_message_text(incoming[0]))
+    latest_status = (distributor_account_status(comments.message_text(incoming[0]))
                      if RUN_ACTIVE and previous_candidates and incoming else None)
     if latest_status == "review":
         current_network = domain
     elif incoming and _is_account_prompt(incoming[0]):
         for msg in incoming:
             if not _is_account_prompt(msg):
-                if "choose social network" in _message_text(msg).casefold():
+                if "choose social network" in comments.message_text(msg).casefold():
                     step1 = [msg]
                 break
             step2.append(msg)
         step2.reverse()
         current_network = next((d for msg in recent if getattr(msg, "out", False)
-                                and (d := _network_domain(_message_text(msg).strip()))), None)
+                                and (d := _network_domain(comments.message_text(msg).strip()))), None)
         if current_network and current_network != domain:
             return (step1, step2, []), "", []
     else:
@@ -913,11 +897,12 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     excluded = {_account_label_key(label) for label in exclude_labels}
     remaining = [label for label in candidates if _account_label_key(label) not in excluded]
     if latest_status == "review" and len(remaining) > 1:
-        remaining = [label for label in remaining if not distributor_account_status(_message_text(incoming[0]), label)]
+        latest_text = comments.message_text(incoming[0])
+        remaining = [label for label in remaining if not distributor_account_status(latest_text, label)]
     remaining = [label for label in remaining if _account_label_key(label) not in FLAGGED_ACCOUNTS]
     account = (random.choice(remaining) if RUN_ACTIVE else remaining[0]) if remaining else ""
     step3 = []
-    if account and not (STOP_REQUESTED):
+    if account and not STOP_REQUESTED:
         SELECTED_ACCOUNT = profiles.get(_account_label_key(account)) or _account_key_for(domain, account)
         step3 = await send_and_wait(client, entity, account, timeout, interval)
     return (step1, step2, step3), account, candidates
@@ -1108,15 +1093,13 @@ async def _wait_for_session(page, prof: dict, timeout: float, interval: float = 
 
 async def _open_auth_window(prof: dict) -> str:
     """Ouvre une fenêtre visible sur l'appareil de l'utilisateur et attend sa connexion."""
-    exe = automation._chromium_path(CFG)
-    if "com.termux" in exe:
-        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
+    launch_kw = automation._launch_kw(CFG, headless=False)
     from playwright.async_api import async_playwright
 
     data_dir = prof.get("user_data_dir") or f"sessions/{prof['domain'].split('.')[0]}"
     async with async_playwright() as pw:
-        ctx = await automation._browser_type(pw, CFG).launch_persistent_context(
-            str(BASE / data_dir), **automation._launch_kw(CFG, headless=False), **automation._context_kw(CFG)
+        ctx = await pw.chromium.launch_persistent_context(
+            str(BASE / data_dir), **launch_kw, **automation._context_kw(CFG)
         )
         try:
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
@@ -1143,16 +1126,6 @@ def connected_networks() -> list[str]:
             if domain in connected or any(k.startswith(domain + ":") for k in connected)]
 
 
-def all_accounts_connected(connected: list[str] | None = None) -> bool:
-    """True si chaque profil configuré (tous réseaux) a une session."""
-    connected_keys = set(connected_accounts() if connected is None else connected)
-    for domain in SMM_AUTH_NETWORKS:
-        profs = automation.profiles_for_domain(domain, CFG)
-        if not profs or any(automation.profile_key(p) not in connected_keys for p in profs):
-            return False
-    return True
-
-
 def _account_rows(domains=None) -> list[tuple[str, str, bool]]:
     """Lignes (clé, libellé, connecté) de chaque profil local, réseaux sans profil inclus."""
     connected = set(connected_accounts() if domains is None else domains)
@@ -1167,20 +1140,23 @@ def _account_rows(domains=None) -> list[tuple[str, str, bool]]:
     return rows
 
 
+def _account_lines(rows) -> list[str]:
+    return account_status_lines((label, connected) for _key, label, connected in rows)
+
+
 def networks_state(domains=None) -> str:
     """État des authentifications par compte : Telegram puis chaque profil configuré."""
-    rows = [(label, connected) for _key, label, connected in _account_rows(domains)]
-    return "\n".join(account_status_lines(rows))
+    return "\n".join(_account_lines(_account_rows(domains)))
 
 
-def _status_detail_lines(connected: list[str]) -> list[str]:
-    """Lignes de détail du statut : écoute/mode, progression éventuelle, aide auth."""
+def _companion_state(connected=None):
+    """Même liste de profils pour la synchronisation et le statut affiché."""
+    rows = _account_rows(connected)
     mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
-    state = "Écoute active"
-    lines = [f"{state} · {mode}"]
-    if TASK_TYPES == frozenset({"follow"}):
+    lines = [f"Écoute active · {mode}"]
+    if TASK_TYPES == SMM_TASK_TYPES["follow"]:
         lines.append("Tâches : Follow seulement")
-    elif TASK_TYPES == frozenset({"like"}):
+    elif TASK_TYPES == SMM_TASK_TYPES["like"]:
         lines.append("Tâches : Like seulement")
     elif TASK_TYPES == SMM_TASK_TYPES["comment"]:
         lines.append("Tâches : commentaires Instagram")
@@ -1194,22 +1170,20 @@ def _status_detail_lines(connected: list[str]) -> list[str]:
     elif RUN_ACTIVE or RUN_DONE:
         etat = "en cours (illimitée)" if RUN_ACTIVE else "arrêtée (illimitée)"
         lines.append(f"Automatisation : {etat} {RUN_DONE} tâche(s)")
-    if all_accounts_connected(connected):
+    if all(online for _, _, online in rows):
         lines.append("Tous tes réseaux sont connectés sur cet appareil.")
     else:
         lines.append("Pour (re)connecter un réseau : 🔐 Authentification ci-dessous.")
-    return lines
+    return rows, lines
 
 
-async def _send_state_sync(controller: int, *, connected: list[str] | None = None) -> None:
+async def _send_state_sync(controller: int, *, state=None) -> None:
     """Synchronise silencieusement l'état complet : DemondraBot le stocke et répond seul ensuite."""
     if SHUTDOWN_TASK is not None:
         return
     try:
-        if connected is None:
-            connected = connected_accounts()
-        payload = companion_state_payload(_account_rows(connected), _status_detail_lines(connected),
-                                          running=RUN_ACTIVE and not STOP_REQUESTED)
+        rows, detail = state if state is not None else _companion_state()
+        payload = companion_state_payload(rows, detail, running=RUN_ACTIVE and not STOP_REQUESTED)
         await CLIENT.send_message(controller, payload)
     except Exception as error:
         log.warning("Synchro d'état du compagnon impossible (%s)", type(error).__name__)
@@ -1247,7 +1221,7 @@ async def _run_auth(prof: dict, label: str, controller: int) -> None:
         message += "\n" + networks_state([*connected, key])
     try:
         if connected is not None:
-            await _send_state_sync(controller, connected=connected)
+            await _send_state_sync(controller, state=_companion_state(connected))
         await _send_controller_notice(CLIENT, controller, message)
     except Exception as error:
         log.warning("Réponse d’authentification non envoyée (%s)", type(error).__name__)
@@ -1285,11 +1259,18 @@ async def start_auth(domain: str, label: str, controller: int, account=None) -> 
             CLIENT, controller,
             "⏳ Une tâche SMM ou une automatisation est en cours. Attends la fin ou touche Stop avant de te connecter.")
         return
-    await _send_controller_notice(
-        CLIENT, controller,
-        f"🌐 Ouverture de la fenêtre {label} sur ton appareil…\n"
-        "Connecte-toi dans la fenêtre. Ne saisis jamais ton mot de passe dans Telegram.")
-    AUTH_TASK = asyncio.create_task(_run_auth(prof, label, controller))
+    # Réserver la connexion avant le premier envoi : Telethon traite les commandes en parallèle.
+    AUTH_TASK = asyncio.current_task()
+    try:
+        await _send_controller_notice(
+            CLIENT, controller,
+            f"🌐 Ouverture de la fenêtre {label} sur ton appareil…\n"
+            "Connecte-toi dans la fenêtre. Ne saisis jamais ton mot de passe dans Telegram.")
+    finally:
+        AUTH_TASK = None
+    _require_access()
+    if SHUTDOWN_TASK is None:
+        AUTH_TASK = asyncio.create_task(_run_auth(prof, label, controller))
 
 
 async def _task_replies(entity, after: int, before_proof: int | None) -> list | None:
@@ -1307,7 +1288,7 @@ async def _task_replies(entity, after: int, before_proof: int | None) -> list | 
             if extract_task_urls(msg):
                 tasks.append(msg)
             else:
-                no_tasks = no_tasks or bool(distributor_account_status(_message_text(msg)))
+                no_tasks = no_tasks or bool(distributor_account_status(comments.message_text(msg)))
                 await on_message(msg)
         if (tasks or no_tasks) and (before_proof is None or RUN_DONE > before_proof):
             return tasks
@@ -1377,7 +1358,7 @@ async def _automation_loop(controller: int) -> None:
             if chosen:
                 last_account, last_candidates = chosen, candidates
                 unavailable = next((status for msg in steps
-                                    if (status := distributor_account_status(_message_text(msg), chosen))), None)
+                                    if (status := distributor_account_status(comments.message_text(msg), chosen))), None)
                 if unavailable:
                     if unavailable == "review":
                         log.info("Compte en vérification chez SMM Kingdom. Passage au compte suivant.")
@@ -1538,14 +1519,14 @@ async def control(text: str, controller: int) -> None:
         await _send_state_sync(controller)
         await _send_controller_notice(CLIENT, controller, "Aucune automatisation en cours.")
         return
-    mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
-    state = "Écoute active"
-    connected = None
+    state = None
     if action == "status":
-        connected = connected_accounts()
-        reply = networks_state(connected) + "\n" + "\n".join(_status_detail_lines(connected))
+        state = _companion_state()
+        rows, detail = state
+        reply = "\n".join(_account_lines(rows) + detail)
     else:
-        reply = f"📱 Telegram connecté · {state}\n{NETWORK.title()} · {mode}"
+        mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
+        reply = f"📱 Telegram connecté · Écoute active\n{NETWORK.title()} · {mode}"
     if action == "stats":
         prefix = f"{'dry' if DRY_RUN else 'live'}:{DISTRIBUTOR_ID}:%"
         with closing(sqlite3.connect(DB_PATH)) as db:
@@ -1556,7 +1537,7 @@ async def control(text: str, controller: int) -> None:
                   f"Commentaire : {counts.get('comment', 0)} · Visite : {counts.get('visit', 0)}")
     elif action == "settings":
         reply += f"\nNavigation automatique : {'oui' if AUTO_NAVIGATE else 'non'}\nRéglages dans le fichier .env local."
-    await _send_state_sync(controller, connected=connected)
+    await _send_state_sync(controller, state=state)
     await _send_controller_notice(CLIENT, controller, reply)
 
 

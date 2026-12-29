@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import time
 from contextlib import AsyncExitStack, asynccontextmanager, closing
+from itertools import chain
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse
 
@@ -18,6 +19,7 @@ from . import comments
 
 
 URL_RE = re.compile(r"https?://[^\s<>\"']+")
+_SESSION_COOKIES = ("sessionid",)
 _FOLLOWED = ("Following", "Suivi", "Abonné", "Abonnée", "Abonné(e)")
 _REQUESTED = ("Requested", "Demandé", "Demande envoyée")
 log = logging.getLogger("bot")
@@ -121,38 +123,25 @@ def _chromium_path(cfg: dict) -> str:
         "/data/data/com.termux/files/usr/bin/chromium-browser",  # Termux
         "/data/data/com.termux/files/usr/bin/chromium",
     ):
-        if cand and Path(cand).exists():
-            return cand
+        if cand and Path(cand).is_file():
+            return str(cand)
     return ""
 
 
-def _browser_type(pw, cfg: dict):
-    """Moteur navigateur selon config.json : 'firefox' ou 'chromium' (défaut)."""
-    return pw.firefox if str(cfg.get("browser", "chromium")).lower() == "firefox" else pw.chromium
-
-
 def _launch_kw(cfg: dict, headless: bool = True, *, proxy: str | None = None) -> dict:
-    is_ff = str(cfg.get("browser", "chromium")).lower() == "firefox"
+    executable = _chromium_path(cfg)
+    if "com.termux" in executable:
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
     options = dict(
         headless=headless,
-        executable_path=None if is_ff else (_chromium_path(cfg) or None),
-        args=[] if is_ff else ["--no-sandbox", "--disable-dev-shm-usage"],
+        executable_path=executable or None,
+        args=["--no-sandbox", "--disable-dev-shm-usage"],
     )
     if proxy:
-        options["proxy"] = {"server": proxy}
-        if is_ff:
-            options["firefox_user_prefs"] = {
-                "network.proxy.allow_hijacking_localhost": True,
-                "network.proxy.socks_remote_dns": True,
-                "network.proxy.socks5_remote_dns": True,
-                "network.http.http3.enable": False,
-                "media.peerconnection.enabled": False,
-            }
-        else:
-            options["proxy"]["bypass"] = "<-loopback>"
-            options["args"].extend([
-                "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-            ])
+        options["proxy"] = {"server": proxy, "bypass": "<-loopback>"}
+        options["args"].extend([
+            "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        ])
     return options
 
 
@@ -173,7 +162,7 @@ def _is_mobile(cfg: dict) -> bool:
 
 def _context_kw(cfg: dict) -> dict:
     """Vue mobile pour Termux/phone (Chromium uniquement) : écran tactile Android."""
-    if not _is_mobile(cfg) or str(cfg.get("browser", "chromium")).lower() != "chromium":
+    if not _is_mobile(cfg):
         return {}
     return dict(
         viewport={"width": 390, "height": 844},
@@ -476,15 +465,13 @@ async def manual_login(domain_arg: str, *, cfg: dict, base: Path) -> None:
     if not prof:
         domaines = ", ".join(p.get("domain", "?") for p in cfg.get("logins", [])) or "(aucun profil)"
         raise SystemExit(f"Aucun profil pour '{domain_arg}'. Profils configurés : {domaines}")
-    exe = _chromium_path(cfg)
-    if "com.termux" in exe:
-        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
+    launch_kw = _launch_kw(cfg, headless=False)
     from playwright.async_api import async_playwright
 
     data_dir = prof.get("user_data_dir") or f"sessions/{prof['domain'].split('.')[0]}"
     async with async_playwright() as pw:
-        ctx = await _browser_type(pw, cfg).launch_persistent_context(
-            str(base / data_dir), **_launch_kw(cfg, headless=False), **_context_kw(cfg)
+        ctx = await pw.chromium.launch_persistent_context(
+            str(base / data_dir), **launch_kw, **_context_kw(cfg)
         )
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         await page.goto(prof.get("url") or f"https://{prof['domain']}",
@@ -518,13 +505,8 @@ async def _do_auth(page, prof: dict, task_url: str, require: bool = False) -> bo
     En session manuelle déjà connectée, aucun formulaire n'est visible : False."""
     user = os.getenv(prof.get("env_user", "SITE_USERNAME"), "")
     password = os.getenv(prof.get("env_pass", "SITE_PASSWORD"), "")
-    wanted = prof.get("session_cookies") or ["sessionid", "sessionid_ss", "c_user", "xs"]
-    try:
-        present = await page.context.cookies(f"https://{prof.get('domain', '')}")
-        if any(c.get("name") in wanted for c in present):
-            return False  # déjà connecté (session manuelle/importée) : ne pas naviguer ailleurs
-    except Exception:
-        pass
+    if await _session_cookie_names(page, prof):
+        return False  # déjà connecté (session manuelle/importée) : ne pas naviguer ailleurs
     loc = page.locator(prof["username_selector"]).first
     if not await loc.is_visible():
         if not require or not prof.get("url"):
@@ -546,12 +528,36 @@ async def _do_auth(page, prof: dict, task_url: str, require: bool = False) -> bo
     return True
 
 
-def _normalize_cookies(data) -> list:
+def _profile_cookies(path: Path, domain: str):
+    """Filtrer le même export pour le statut local et l'import Chromium."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return
+    cookies = data.get("cookies") if isinstance(data, dict) else data
+    if not isinstance(cookies, list) or not domain:
+        return
+    target = domain.lower()
+    for cookie in cookies:
+        if not isinstance(cookie, dict) or not isinstance(cookie.get("name"), str):
+            continue
+        url = cookie.get("url")
+        if url is not None and (not isinstance(url, str) or not _matches_domain(web_host(url, secure=True), target)):
+            continue
+        host = str(cookie.get("domain") or "").lstrip(".").lower()
+        if host:
+            if not (_matches_domain(host, target) or ("." in host and target.endswith("." + host))):
+                continue
+        elif not url:
+            continue
+        yield cookie
+
+
+def _normalize_cookies(cookies) -> list:
     """Cookies exportés (extension navigateur ou DevTools) -> format Playwright."""
-    cookies = data.get("cookies", data) if isinstance(data, dict) else data
     out = []
-    for c in cookies or []:
-        if not isinstance(c, dict) or "name" not in c or "value" not in c:
+    for c in cookies:
+        if not isinstance(c.get("value"), str) or not (c.get("url") or c.get("path")):
             continue
         item = {k: c[k] for k in ("name", "value", "url", "domain", "path",
                                   "expires", "httpOnly", "secure", "sameSite") if k in c}
@@ -566,10 +572,7 @@ async def _load_cookies(page, prof: dict, base: Path) -> bool:
     rel = prof.get("cookies_file")
     if not rel:
         return False
-    path = base / rel
-    if not path.exists():
-        return False
-    cookies = _normalize_cookies(json.loads(path.read_text(encoding="utf-8")))
+    cookies = _normalize_cookies(_profile_cookies(base / rel, prof.get("domain", "")))
     if not cookies:
         return False
     await page.context.add_cookies(cookies)
@@ -579,7 +582,7 @@ async def _load_cookies(page, prof: dict, base: Path) -> bool:
 
 async def _session_cookie_names(page, prof: dict) -> list:
     """Noms des cookies de session présents pour ce domaine (valeurs jamais lues)."""
-    wanted = prof.get("session_cookies") or ["sessionid", "sessionid_ss", "c_user", "xs"]
+    wanted = prof.get("session_cookies") or _SESSION_COOKIES
     try:
         cookies = await page.context.cookies(f"https://{prof.get('domain', '')}")
     except Exception:
@@ -588,59 +591,39 @@ async def _session_cookie_names(page, prof: dict) -> list:
 
 
 def _cookie_names_in_db(path: Path, domain: str) -> set:
-    """Noms des cookies d'un domaine dans une base Firefox/Chromium (valeurs jamais lues)."""
-    try:
-        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as con:
-            try:
-                rows = con.execute(
-                    "SELECT name FROM moz_cookies WHERE host LIKE ?", (f"%{domain}%",)).fetchall()
-            except sqlite3.Error:
-                rows = con.execute(
-                    "SELECT name FROM cookies WHERE host_key LIKE ?", (f"%{domain}%",)).fetchall()
-            return {r[0] for r in rows}
-    except Exception:
+    """Noms des cookies Chromium du domaine et de ses sous-domaines."""
+    if not domain:
         return set()
-
-
-def _cookie_file_names(path: Path, domain: str, wanted: list) -> set:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as con:
+            return {row[0] for row in con.execute(
+                "SELECT name FROM cookies WHERE host_key = ? COLLATE NOCASE OR host_key LIKE ?",
+                (domain, f"%.{domain}"))}
+    except (OSError, sqlite3.Error):
         return set()
-    cookies = data.get("cookies", data) if isinstance(data, dict) else data
-    found = set()
-    target = domain.lower()
-    for cookie in cookies or []:
-        if not isinstance(cookie, dict) or cookie.get("name") not in wanted:
-            continue
-        host = str(cookie.get("domain") or target).lstrip(".").lower()
-        if target and (host == target or host.endswith("." + target) or target.endswith("." + host)):
-            found.add(cookie["name"])
-    return found
 
 
 def profile_session_cookie_names(prof: dict, base: Path) -> list:
     """Cookies de session présents dans le profil local du réseau (aucune valeur lue)."""
-    wanted = prof.get("session_cookies") or ["sessionid", "sessionid_ss", "c_user", "xs"]
+    wanted = prof.get("session_cookies") or _SESSION_COOKIES
     domain = prof.get("domain", "")
     found: set = set()
     data_dir = prof.get("user_data_dir")
     if data_dir:
         root = base / data_dir
-        if root.exists():
-            candidates = [root / "cookies.sqlite", root / "Default/Network/Cookies",
-                          root / "Default/Cookies", root / "Network/Cookies"]
-            for pattern in ("cookies.sqlite", "Cookies"):
-                candidates += list(root.rglob(pattern))
-            seen: set = set()
-            for path in candidates:
-                if path in seen or not path.exists():
-                    continue
-                seen.add(path)
-                found |= _cookie_names_in_db(path, domain)
+        # Essayer les chemins usuels avant de parcourir le cache du navigateur.
+        usual = (root / "Default/Network/Cookies", root / "Default/Cookies", root / "Network/Cookies")
+        seen = set()
+        for path in chain(usual, root.rglob("Cookies")):
+            if path in seen or not path.is_file():
+                continue
+            seen.add(path)
+            found.update(_cookie_names_in_db(path, domain))
+            if all(name in found for name in wanted):
+                return list(wanted)
     rel = prof.get("cookies_file")
-    if rel and (base / rel).exists():
-        found |= _cookie_file_names(base / rel, domain, wanted)
+    if rel:
+        found.update(c["name"] for c in _profile_cookies(base / rel, domain))
     return [n for n in wanted if n in found]
 
 
@@ -669,14 +652,13 @@ async def instagram_username(prof: dict, *, cfg: dict, base: Path) -> str:
     """Lit uniquement le pseudo du compte actif sur la page d’édition du profil."""
     if not profile_session_cookie_names(prof, base):
         return ""
-    if "com.termux" in _chromium_path(cfg):
-        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
+    launch_kw = _launch_kw(cfg)
     from playwright.async_api import TimeoutError as PlaywrightTimeout, async_playwright
 
     data_dir = prof.get("user_data_dir")
     async with async_playwright() as pw:
-        ctx = await _browser_type(pw, cfg).launch_persistent_context(
-            str(base / data_dir) if data_dir else "", **_launch_kw(cfg), **_context_kw(cfg))
+        ctx = await pw.chromium.launch_persistent_context(
+            str(base / data_dir) if data_dir else "", **launch_kw, **_context_kw(cfg))
         try:
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
             await _load_cookies(page, prof, base)
@@ -820,15 +802,15 @@ class TaskBrowser:
                 if keep and any(p is not prof and p.get("user_data_dir")
                                 and (base / p["user_data_dir"]).resolve() == directory for p in cfg["logins"]):
                     raise RuntimeError("Deux profils utilisent le même dossier de session.")
-                pw = await self._stack.enter_async_context(async_playwright())
                 launch_kw = _launch_kw(cfg, headless=bool(cfg.get("headless", True)), proxy=proxy)
+                pw = await self._stack.enter_async_context(async_playwright())
                 if directory:
-                    context = await _browser_type(pw, cfg).launch_persistent_context(
+                    context = await pw.chromium.launch_persistent_context(
                         str(directory), **launch_kw, **_context_kw(cfg))
                     self._stack.push_async_callback(context.close)
                     page = context.pages[0] if context.pages else await context.new_page()
                 else:
-                    browser = await _browser_type(pw, cfg).launch(**launch_kw)
+                    browser = await pw.chromium.launch(**launch_kw)
                     self._stack.push_async_callback(browser.close)
                     context = await browser.new_context(**_context_kw(cfg), service_workers="block")
                     if route_handler is not None:
@@ -867,9 +849,6 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                        proxy: str | None = None, route_handler=None, comment_db: Path | None = None,
                        browser: TaskBrowser | None = None) -> None:
     """Exécute une tâche dans le navigateur. Un gestionnaire de routes impose une visite anonyme."""
-    exe = _chromium_path(cfg)
-    if "com.termux" in exe:  # Chromium Termux : pas de navigateurs téléchargés par Playwright
-        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
     visit_only = route_handler is not None
     account = task.get("account")
     prof = None if visit_only else login_profile_for(task["url"], cfg, account=account)

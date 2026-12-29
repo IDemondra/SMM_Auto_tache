@@ -173,8 +173,9 @@ from playwright.async_api import async_playwright
 from smm.automation import _launch_kw
 
 async def verifier():
+    options = _launch_kw({})
     async with async_playwright() as playwright:
-        navigateur = await playwright.chromium.launch(**_launch_kw({"browser": "chromium"}))
+        navigateur = await playwright.chromium.launch(**options)
         try:
             page = await navigateur.new_page()
             await page.set_content("<h1>Chromium prêt</h1>")
