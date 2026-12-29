@@ -206,7 +206,7 @@ Le compagnon attend l’accord de DemondraBot avant d’écouter les tâches. Il
 
 Touche **🔑 Renouveler**, sélectionne l’abonnement et envoie le nouveau PIN en privé. Les 30 jours s’ajoutent au temps restant. Si ton accès expire ou est retiré, le compagnon s’arrête et ta session Telegram reste sur ton appareil. Pour revenir, touche **🔑 Demander un PIN**. **🆔 Mon ID** affiche l’identifiant à communiquer à l’administrateur. Les commandes `/start`, `/id`, `/code` et `/statut` restent disponibles.
 
-Dans **🤖 Automatisation SMM**, tu peux consulter tes statistiques et tes paramètres. **Arrêter la connexion locale** conserve la session Telegram. Pour la supprimer, choisis **Retirer mon compte local** et confirme. Attends la confirmation dans le terminal avant de relancer `python -m smm`.
+Dans **🤖 Automatisation SMM**, tu peux consulter tes statistiques. **Arrêter la connexion locale** conserve la session Telegram. Pour la supprimer, choisis **Retirer mon compte local** et confirme. Attends la confirmation dans le terminal avant de relancer `python -m smm`.
 
 ## Automatisation Instagram
 

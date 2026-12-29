@@ -1680,8 +1680,6 @@ async def control(text: str, controller: int) -> None:
                   f"Commentaire : {counts.get('comment', 0)} · Visite : {counts.get('visit', 0)}")
         if counts.get("story"):
             reply += f" · Story : {counts['story']}"
-    elif action == "settings":
-        reply += f"\nNavigation automatique : {'oui' if AUTO_NAVIGATE else 'non'}\nRéglages dans le fichier .env local."
     await _send_state_sync(controller, state=state)
     await _send_controller_notice(CLIENT, controller, reply)
 
