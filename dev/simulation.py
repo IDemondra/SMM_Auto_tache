@@ -213,8 +213,7 @@ async def simulate():
     assert any("Instagram connecté" in t for t in auth_replies), auth_replies
     assert any("Telegram : connecté" in t and "Instagram : connecté" in t
                for t in auth_replies), auth_replies
-    assert smm.networks_state([]).splitlines() == [
-        "👤 Comptes connectés", "✅ Telegram : connecté", "❌ Instagram : non connecté"]
+    assert smm.networks_state([]).splitlines() == ["👤 Comptes connectés", "✅ Telegram : connecté"]
     ancien_cfg = smm.CFG
     smm.CFG = {"logins": [
         {"domain": "instagram.com", "account": "alice"},

@@ -1167,16 +1167,18 @@ def connected_networks() -> list[str]:
 
 
 def _account_rows(domains=None) -> list[tuple[str, str, bool]]:
-    """Lignes (clé, libellé, connecté) de chaque profil local, réseaux sans profil inclus."""
+    """Comptes locaux, sans le profil modèle tant qu'il n'a pas de session."""
     connected = set(connected_accounts() if domains is None else domains)
     rows = []
     for domain, label in SMM_AUTH_NETWORKS.items():
         profs = automation.profiles_for_domain(domain, CFG)
-        if not profs:
-            rows.append((domain, label, domain in connected))
+        if not profs and domain in connected:
+            rows.append((domain, label, True))
         for prof in profs:
             key = automation.profile_key(prof)
-            rows.append((key, automation.profile_display(prof, label), key in connected))
+            display = automation.profile_display(prof, label)
+            if display != label or key in connected:
+                rows.append((key, display, key in connected))
     return rows
 
 
@@ -1210,7 +1212,7 @@ def _companion_state(connected=None):
     elif RUN_ACTIVE or RUN_DONE:
         etat = "en cours (illimitée)" if RUN_ACTIVE else "arrêtée (illimitée)"
         lines.append(f"Automatisation : {etat} {RUN_DONE} tâche(s)")
-    if all(online for _, _, online in rows):
+    if rows and all(online for _, _, online in rows):
         lines.append("Tous tes réseaux sont connectés sur cet appareil.")
     else:
         lines.append("Pour (re)connecter un réseau : 🔐 Authentification ci-dessous.")

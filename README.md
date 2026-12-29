@@ -192,7 +192,7 @@ PY
 1. Aucun `.env` à remplir : les identifiants d’application Telegram sont intégrés au code. Copie `.env.example` vers `.env` uniquement si tu veux régler une variable facultative (`SMM_DRY_RUN`, `SMM_ACCOUNT_USERNAME`…).
 2. Dans ton chat privé avec [DemondraBot](https://t.me/DemondraBot), envoie `/start`, demande un PIN, puis saisis les huit chiffres reçus.
 3. Lance `python -m smm`. À la première connexion, saisis ton numéro et le code Telegram dans le terminal du compagnon. La session est réutilisée aux lancements suivants.
-4. Laisse le terminal ouvert et renvoie `/start` dans DemondraBot. Ouvre **Mon statut** pour vérifier la connexion, puis **Authentification** pour connecter un réseau social sur ton appareil.
+4. Laisse le terminal ouvert et renvoie `/start` dans DemondraBot. Ouvre **Mon statut** pour vérifier la connexion, puis **🔐 Authentification** → **➕ Ajouter un compte Instagram** pour connecter ton premier compte.
 
 Si le compagnon est hors ligne, `/start` te rappelle la commande à lancer. Vérifie que la console utilise bien le compte qui a validé le PIN. Chaque installation garde sa session Telegram et ses profils de navigateur en local. Pour un autre compte Telegram, utilise un dossier séparé, extrait du ZIP d’origine.
 
@@ -206,7 +206,9 @@ Pour retirer le compte enregistré, laisse le compagnon tourner et touche **Auto
 
 En lançant l’automatisation, le compagnon relève le pseudo du compte connecté dans le profil navigateur local. Ce même pseudo doit être enregistré chez [SMM Kingdom](https://t.me/SmmKingdomTasksBot). Si le distributeur attend déjà un compte, le compagnon reprend à cet écran. Pour un libellé personnalisé, renseigne `distributor_label` dans le profil ou utilise `SMM_ACCOUNT_USERNAME` pour épingler un compte.
 
-Pour tourner sur plusieurs comptes Instagram, ajoute-les au fur et à mesure, sans limite : bouton **➕ Ajouter un compte Instagram** dans DemondraBot, ou `python -m smm --login instagram.com:<pseudo>` dans le terminal. Le compagnon crée le profil (dossier `sessions/instagram-<pseudo>` et entrée dans `config.json`) et l’utilise ensuite dans la rotation. Connecte chaque compte une fois dans sa fenêtre. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon.
+Dans **🔐 Authentification**, les comptes connectés apparaissent un par ligne, comme dans **📊 Mon statut**. Si un compte doit être reconnecté, touche le bouton qui porte son pseudo.
+
+Tu peux ajouter des comptes Instagram sans limite, même quand tous les comptes sont connectés. Utilise **➕ Ajouter un compte Instagram** ou `python -m smm --login instagram.com:<pseudo>` dans le terminal. Le compagnon crée le profil (dossier `sessions/instagram-<pseudo>` et entrée dans `config.json`) et l’utilise ensuite dans la rotation. Connecte chaque compte une fois dans sa fenêtre. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon.
 
 À chaque tour, le compagnon mélange les comptes disponibles et les essaie une fois chacun. Si SMM Kingdom annonce qu’un compte est en vérification 🟡 ou sans tâche, il passe au suivant.
 

@@ -85,6 +85,8 @@ def account_status_lines(rows, *, telegram_connected: bool = True) -> list[str]:
              f"{'✅' if telegram_connected else '❌'} Telegram : "
              f"{'connecté' if telegram_connected else 'non connecté'}"]
     for label, connected in rows:
+        if not connected and label == "Instagram":
+            continue
         lines.append(f"✅ {label} : connecté (session présente)" if connected
                      else f"❌ {label} : non connecté")
     return lines
