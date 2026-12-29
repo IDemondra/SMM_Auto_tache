@@ -185,13 +185,17 @@ def extract_task_urls(msg) -> list:
             urls.append(u)
     urls += automation.URL_RE.findall(text)
     seen: list = []
-    keys: set[str] = set()
+    indexes: dict[str, int] = {}
     for u in urls:
         u = automation._clean_url(u)
         key = automation._task_url_key(u)
-        if automation.login_profile_for(u, CFG) and key not in keys:
-            keys.add(key)
+        if not automation.login_profile_for(u, CFG):
+            continue
+        if key not in indexes:
+            indexes[key] = len(seen)
             seen.append(u)
+        elif len(u) < len(seen[indexes[key]]):
+            seen[indexes[key]] = u
     return _single_task_url(seen, text)
 
 
@@ -201,7 +205,7 @@ def _single_task_url(urls, text):
         return urls
     if re.search(r"\bstor(?:y|ies)\b", text or "", re.I):
         stories = [u for u in urls if automation._task_url_key(u).startswith("instagram.com/stories/")]
-        usernames = {automation._task_url_key(u).split("/")[2] for u in stories}
+        usernames = {automation._task_url_key(u).split("/")[2].casefold() for u in stories}
         if len(usernames) == 1:
             return [min(stories, key=len)]
     if _FOLLOW_ACTION_RE.search(text or ""):

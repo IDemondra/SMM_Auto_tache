@@ -42,6 +42,10 @@ def _task_url_key(url: str) -> str:
         if post:
             return f"instagram.com/post/{post.group(1).rstrip('.')}"
         segments = [s for s in path.split("/") if s]
+        if len(segments) >= 2 and segments[0].casefold() == "stories":
+            story_user = segments[1].lstrip("@").rstrip(".")
+            if re.fullmatch(r"[A-Za-z0-9_.]{1,30}", story_user):
+                return f"instagram.com/stories/{story_user.lower()}"
         if segments:
             profile = segments[0].lstrip("@").rstrip(".")
             if (re.fullmatch(r"[A-Za-z0-9_.]{1,30}", profile)
