@@ -253,14 +253,12 @@ def guess_action(text: str, url: str) -> str:
         return "follow"
     if re.search(r"\b(like|j['’]aime)\b", low):
         return "like"
-    if re.search(r"\b(visit|visite|visiter)\b", low):
-        return "visit"
     if automation._instagram_story_username(url):
         return "story"
     path = urlparse(url).path.strip("/")
     if automation._matches_domain(automation.web_host(url, secure=True), "instagram.com") and path and "/" not in path:
         return "follow"  # profil instagram.com/<compte>
-    return "visit"
+    return ""  # type inconnu : aucune tâche « visite » chez le distributeur, elle sera ignorée
 
 
 def parse_reward(text: str) -> str:
@@ -430,6 +428,8 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
     _require_access()
     if DRY_RUN:
         raise RuntimeError("Exécution bloquée en lecture seule.")
+    if action not in SMM_TASK_TYPES["all"]:
+        return "skip"  # aucune tâche « visite » : seuls Like, Follow, Commentaire et Story existent
     follow = action == "follow"
     notify = _comment_report if action == "comment" else report_owner
     task = automation.make_task(url, action if action in ("like", "follow", "comment") else "",
@@ -550,7 +550,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
     if DRY_RUN:
         for url in urls:
             action = guess_action(text, url)
-            if db_new_task(msg.id, url, action):
+            if action in SMM_TASK_TYPES["all"] and db_new_task(msg.id, url, action):
                 await report_owner(
                     f"🧪 [SMM dry-run] Tâche détectée (rien exécuté)\n{parse_reward(text)} {url}\n"
                     f"Action devinée : {action}")
@@ -623,7 +623,11 @@ async def on_message(msg, account=None) -> TaskResult | None:
                 action = guess_action(text, url)
                 if action == "comment" and not RUN_ACTIVE:
                     return
-                if action in SMM_TASK_TYPES["all"] and action not in TASK_TYPES:
+                if action not in SMM_TASK_TYPES["all"]:
+                    if not db_new_skip(msg.id, url, action):
+                        return
+                    return await _skip_task(msg, action)
+                if action not in TASK_TYPES:
                     if not db_new_skip(msg.id, url, action):
                         return
                     return await _skip_task(msg, action)
