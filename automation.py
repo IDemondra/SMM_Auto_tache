@@ -100,9 +100,9 @@ def parse_instruction(text: str) -> tuple[int | None, list]:
             wait_s = int(m.group(1))
         if re.search(r"scroll|défil|defil", text, re.I):
             steps.append({"scroll_down": 800})
-        if re.search(r"\blike\b|j'aime", text, re.I):
-            steps.append({"click_any_text": ["Like", "J'aime"],
-                          "expect_any_text": ["Unlike", "Aimé", "Liked"]})
+        if re.search(r"\blike\b|j['’]aime", text, re.I):
+            steps.append({"click_any_text": ["Like", "J'aime", "J’aime"],
+                          "expect_any_text": ["Unlike", "Aimé", "Liked", "Je n'aime plus", "Je n’aime plus"]})
         if re.search(r"\bfollow\b|\bsuivre\b", text, re.I):
             # Comptes privés : le bouton passe à « Requested » (en attente), pas « Following »
             steps.append({"click_any_text": ["Follow", "Suivre"],
