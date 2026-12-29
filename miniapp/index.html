@@ -15,9 +15,9 @@
   button { width:100%; min-height:52px; font:inherit; font-weight:600; color:inherit; cursor:pointer;
            border:none; background:transparent; text-align:left; padding:12px 0 }
   button:active { opacity:.7 }
-  [data-action=status], [data-action=start] { background:var(--tg-theme-button-color,#146697); color:var(--tg-theme-button-text-color,white);
+  [data-action=status], [data-action=start], [data-action=stop] { background:var(--tg-theme-button-color,#146697); color:var(--tg-theme-button-text-color,white);
                          text-align:center; border-radius:12px }
-  [data-action=start] { margin:10px 0 18px }
+  [data-action=start], [data-action=stop] { margin:10px 0 18px }
   footer button { border-bottom:1px solid var(--tg-theme-section-separator-color,#d6dfe6) }
   [data-action=disconnect] { color:var(--tg-theme-destructive-text-color,#ad2939); margin-top:16px; font-weight:500 }
   output { display:block; margin-top:14px }
@@ -29,7 +29,8 @@
   <h1>Automatisation SMM</h1>
   <p>Ton appareil répond directement dans cette conversation Telegram.</p>
   <button data-action="status">Vérifier ma connexion</button>
-  <button data-action="start">Commencer l'automatisation</button>
+  <button data-action="start" id="startBtn">Commencer l'automatisation</button>
+  <button data-action="stop" id="stopBtn" hidden>Arrêter l'automatisation</button>
   <footer>
     <button data-action="stats">Mes statistiques</button>
   </footer>
@@ -48,6 +49,10 @@
       }
       if (action === "disconnect" && !confirm("Arrêter le compagnon ? Tu devras le relancer sur ton appareil.")) return;
       app.sendData(action);
+      const startBtn = document.querySelector("#startBtn");
+      const stopBtn = document.querySelector("#stopBtn");
+      if (action === "start") { startBtn.hidden = true; stopBtn.hidden = false; }
+      if (action === "stop") { stopBtn.hidden = true; startBtn.hidden = false; }
     };
   });
 </script>
