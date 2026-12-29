@@ -511,22 +511,25 @@ def _domain_for_url(url: str) -> str | None:
 
 
 def _account_key_for(domain: str | None, candidate: str | None = None) -> str | None:
-    """Profil à utiliser : candidat du distributeur, dernier choix, sinon premier profil."""
+    """Un pseudo explicite ne doit jamais se rabattre sur un autre profil."""
     if not domain:
         return None
     profs = automation.profiles_for_domain(domain, CFG)
+    wanted = _account_label_key(candidate) if candidate is not None else \
+        _account_label_key(os.getenv("SMM_ACCOUNT_USERNAME", ""))
+    if candidate is not None or wanted:
+        for prof in profs:
+            labels = {_account_label_key(str(prof.get(k) or ""))
+                      for k in ("distributor_label", "label", "account", "username")}
+            if wanted and wanted in labels:
+                return automation.profile_key(prof)
+        return None
     if not profs:
         return domain
-    if candidate:
-        wanted = str(candidate).strip().lstrip("@").casefold()
-        for prof in profs:
-            labels = {str(prof.get(k) or "").strip().lstrip("@").casefold()
-                      for k in ("distributor_label", "label", "account", "username")}
-            if wanted in labels:
-                return automation.profile_key(prof)
-    if SELECTED_ACCOUNT and SELECTED_ACCOUNT.split(":")[0].casefold() == domain.casefold():
+    keys = [automation.profile_key(prof) for prof in profs]
+    if SELECTED_ACCOUNT in keys:
         return SELECTED_ACCOUNT
-    return automation.profile_key(profs[0])
+    return keys[0] if len(keys) == 1 else None
 
 
 async def on_message(msg, account=None) -> TaskResult | None:
@@ -595,7 +598,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
                 accounts = _matching_accounts(labels, profiles, domain)
                 if len(accounts) == 1 and not (RUN_ACTIVE or STOP_REQUESTED):
                     label = accounts[0]
-                    SELECTED_ACCOUNT = profiles.get(_account_label_key(label)) or _account_key_for(domain, label)
+                    SELECTED_ACCOUNT = profiles[_account_label_key(label)]
                     await CLIENT.send_message(DISTRIBUTOR_ID, label)
                     log.info("Navigation auto : compte choisi")
                     return
@@ -621,7 +624,10 @@ async def on_message(msg, account=None) -> TaskResult | None:
                     log.error("Plusieurs liens dans la même tâche : %s", urls)
                     await report_owner("⚠️ [SMM] Plusieurs liens dans la même tâche : traitement manuel nécessaire.")
                     return "failed"
-                selected = account or _account_key_for(_domain_for_url(url))
+                domain = _domain_for_url(url)
+                selected = account or _account_key_for(domain)
+                if domain == "instagram.com" and not selected:
+                    continue
                 verify_follow = not db_new_task(msg.id, url, action, record=False)
                 if verify_follow:
                     key = (DISTRIBUTOR_ID, msg.id, url)
@@ -695,6 +701,7 @@ async def test_click(client, entity, timeout: float = 20, interval: float = 2) -
     return await send_and_wait(client, entity, "📝Tasks📝", timeout, interval)
 
 
+_NO_AVAILABLE_ACCOUNT = "Aucun compte Instagram disponible."
 _ACCOUNT_PROMPT_RE = re.compile(
     r"\b(?:give us your profile(?:['’]s)? username|"
     r"(?:choose|select|choisi\w*|sélection\w*) [^\n]*(?:account|compte))\b", re.I)
@@ -723,8 +730,6 @@ async def _rotation_profiles(domain: str | None) -> dict[str, str]:
     if not domain:
         return {}
     forced = _account_label_key(os.getenv("SMM_ACCOUNT_USERNAME", ""))
-    if forced:
-        return {forced: _account_key_for(domain, forced)}
     labels: dict[str, str] = {}
     for prof in automation.profiles_for_domain(domain, CFG):
         label = str(prof.get("distributor_label") or "").strip()
@@ -742,8 +747,11 @@ async def _rotation_profiles(domain: str | None) -> dict[str, str]:
         if not label:
             label = next((str(prof[key]).strip() for key in ("label", "account", "username")
                           if str(prof.get(key) or "").strip()), "")
-        if label:
-            labels.setdefault(_account_label_key(label), automation.profile_key(prof))
+        key = _account_label_key(label)
+        if key and (not forced or key == forced):
+            labels.setdefault(key, automation.profile_key(prof))
+            if forced:
+                break
     return labels
 
 
@@ -824,9 +832,14 @@ def _detected_distributor_accounts(messages, domain: str) -> list[str]:
 
 
 def _matching_accounts(labels, profiles, domain) -> list[str]:
-    if profiles or domain == "instagram.com":
-        return [label for label in labels if _account_label_key(label) in profiles]
-    return labels
+    if domain != "instagram.com":
+        return []
+    matches = {}
+    for label in labels:
+        key = _account_label_key(label)
+        if profiles.get(key) and key not in FLAGGED_ACCOUNTS:
+            matches.setdefault(key, label)
+    return list(matches.values())
 
 
 def _resume_follow(recent, profiles):
@@ -878,12 +891,13 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
         if pending:
             msg, label = pending
             SELECTED_ACCOUNT = profiles[label]
-            return ([], [], [msg]), label, list(profiles)
+            return ([], [], [msg]), label, list(previous_candidates)
     incoming = [msg for msg in recent if not getattr(msg, "out", False)]
     if RUN_ACTIVE and SELECTED_ACCOUNT and LAST_TASK:
         queued = [msg for msg in reversed(incoming) if msg.id > LAST_TASK[1] and extract_task_urls(msg)]
         if queued:
             return ([], [], queued), "", []
+    SELECTED_ACCOUNT = None
     step1, step2 = [], []
     current_network = None
     latest_status = (distributor_account_status(comments.message_text(incoming[0]))
@@ -917,16 +931,11 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     available = buttons or detected
     if latest_status == "review" or (latest_status == "empty" and not step2):
         available = list(previous_candidates)
-    if not profiles and not detected and len(buttons) != 1:
-        available = []
-    if (not available and domain == current_network == "instagram.com"
+    if (not step1 and not available and domain == current_network == "instagram.com"
             and step2 and _is_account_prompt(step2[-1])):
         # Le clavier de réponse peut rester actif sans être joint au nouveau message.
         available = list(previous_candidates)
-        if not available and len(profiles) == 1:
-            available = [label for label in profiles if _ACCOUNT_LABEL_RE.fullmatch(label)]
-    candidates = list({_account_label_key(label): label
-                       for label in _matching_accounts(available, profiles, domain)}.values())
+    candidates = _matching_accounts(available, profiles, domain)
     excluded = {_account_label_key(label) for label in exclude_labels}
     if RUN_ACTIVE and len(candidates) > 1:
         if not excluded:
@@ -939,11 +948,10 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     if latest_status == "review" and len(remaining) > 1:
         latest_text = comments.message_text(incoming[0])
         remaining = [label for label in remaining if not distributor_account_status(latest_text, label)]
-    remaining = [label for label in remaining if _account_label_key(label) not in FLAGGED_ACCOUNTS]
     account = remaining[0] if remaining else ""
     step3 = []
     if account and not STOP_REQUESTED:
-        SELECTED_ACCOUNT = profiles.get(_account_label_key(account)) or _account_key_for(domain, account)
+        SELECTED_ACCOUNT = profiles[_account_label_key(account)]
         step3 = await send_and_wait(client, entity, account, timeout, interval)
     return (step1, step2, step3), account, candidates
 
@@ -1365,8 +1373,7 @@ async def _automation_loop(controller: int) -> None:
         async with TASK_LOCK:
             profiles = await _rotation_profiles(domain)
         if domain == "instagram.com" and not profiles:
-            reason = ("Pseudo Instagram introuvable dans le profil local. "
-                      "Vérifie la session avec python -m smm --login instagram.com, puis réessaie.")
+            reason = _NO_AVAILABLE_ACCOUNT
             return
         RUN_BROWSER = automation.TaskBrowser(profiles)
         FLAGGED_ACCOUNTS.clear()
@@ -1399,8 +1406,7 @@ async def _automation_loop(controller: int) -> None:
             if STOP_REQUESTED or not RUN_ACTIVE:
                 break
             if domain == "instagram.com" and not candidates and any(_is_account_prompt(msg) for msg in prompts):
-                reason = ("Aucun pseudo Instagram du compagnon ne correspond à la liste de SMM Kingdom. "
-                          "Vérifie que le compte connecté sur cet appareil y est enregistré.")
+                reason = _NO_AVAILABLE_ACCOUNT
                 break
             if chosen:
                 last_account, last_candidates = chosen, candidates

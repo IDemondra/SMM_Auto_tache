@@ -204,7 +204,7 @@ Pour retirer le compte enregistré, laisse le compagnon tourner et touche **Auto
 
 ## Automatisation Instagram
 
-En lançant l’automatisation, le compagnon relève le pseudo du compte connecté dans le profil navigateur local. Ce même pseudo doit être enregistré chez [SMM Kingdom](https://t.me/SmmKingdomTasksBot). Si le distributeur attend déjà un compte, le compagnon reprend à cet écran. Pour un libellé personnalisé, renseigne `distributor_label` dans le profil ou utilise `SMM_ACCOUNT_USERNAME` pour épingler un compte.
+En lançant l’automatisation, le compagnon relève les pseudos des comptes connectés dans les profils navigateur locaux. Seuls les pseudos également enregistrés chez [SMM Kingdom](https://t.me/SmmKingdomTasksBot) sont utilisés : un compte présent d’un seul côté est ignoré. Si aucun pseudo n’est commun, l’automatisation se termine normalement avec le bilan « Aucun compte Instagram disponible. » Si le distributeur attend déjà un compte, le compagnon reprend à cet écran. Pour un libellé personnalisé, renseigne `distributor_label` dans le profil ou utilise `SMM_ACCOUNT_USERNAME` pour épingler un compte ; le pseudo épinglé doit alors correspondre à un profil connecté.
 
 Dans **🔐 Authentification**, les comptes connectés apparaissent un par ligne, comme dans **📊 Mon statut**. Si un compte doit être reconnecté, touche le bouton qui porte son pseudo.
 

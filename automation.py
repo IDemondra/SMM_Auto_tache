@@ -774,7 +774,7 @@ class TaskBrowser:
             return
         key = profile_key(prof)
         expected = self._users[key]
-        if prof.get("distributor_label") or os.getenv("SMM_ACCOUNT_USERNAME", "").strip():
+        if prof.get("distributor_label"):
             expected = self._observed.setdefault(key, viewer)
         if viewer.casefold() != expected.casefold():
             raise RuntimeError("Le compte Instagram actif a changé. Vérifie le profil avant de reprendre.")
