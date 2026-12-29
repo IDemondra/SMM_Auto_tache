@@ -2,6 +2,10 @@
 
 Le compagnon exécute les tâches sur l’appareil où tu lances `python -m smm`. Utilise le compte Telegram autorisé par ton PIN. Tu peux piloter cette console depuis un autre appareil connecté au même compte. Un seul compagnon peut tourner à la fois pour ce compte.
 
+## Conditions d’utilisation
+
+Usage personnel uniquement, avec ton propre compte Telegram autorisé par PIN. L’accès peut être retiré à tout moment par l’administrateur. Ne redistribue pas ce logiciel ni une version modifiée, et ne partage jamais tes sessions, cookies ou PIN. Le texte complet est dans [LICENSE](LICENSE).
+
 ## Installation
 
 Utilise Python 3.10 ou une version plus récente. Sur Android, suis directement le [guide Termux](#sous-termux).
@@ -152,7 +156,7 @@ python -m smm
 
 Les tâches utilisent Chromium sans fenêtre par défaut (`"headless": true`). La vue mobile est automatique avec `"mobile": null`. Pour ouvrir une fenêtre avec **🔐 Authentification** ou **➕ Ajouter un compte Instagram** depuis Telegram, effectue l’étape 5 dans ce terminal avant de lancer `python -m smm`.
 
-En [veille profonde](https://developer.android.com/training/monitoring-device-state/doze-standby), Android peut couper le réseau ou suspendre Termux. Après 90 secondes sans confirmation, l’autorisation temporaire expire. Au réveil, relance le compagnon si nécessaire. Ton PIN déjà validé reste acquis tant que l’administrateur conserve ton accès.
+En [veille profonde](https://developer.android.com/training/monitoring-device-state/doze-standby), Android peut couper le réseau ou suspendre Termux. Après 90 secondes sans confirmation, l’autorisation temporaire expire. Au réveil, relance le compagnon si nécessaire. Ton accès reste valable jusqu’à la fin de ton essai (30 minutes) ou de ton abonnement (30 jours) ; ensuite, demande un nouveau PIN avec `/code`.
 
 #### Dépannage sous Termux
 
@@ -190,7 +194,7 @@ PY
 ## Connexion
 
 1. Aucun `.env` à remplir : les identifiants d’application Telegram sont intégrés au code. Copie `.env.example` vers `.env` uniquement si tu veux régler une variable facultative (`SMM_DRY_RUN`, `SMM_ACCOUNT_USERNAME`…).
-2. Dans ton chat privé avec [DemondraBot](https://t.me/DemondraBot), envoie `/start`, demande un PIN, puis saisis les huit chiffres reçus.
+2. Dans ton chat privé avec [DemondraBot](https://t.me/DemondraBot), envoie `/start`, appuie sur **🔑 Demander un PIN**, puis choisis ton offre : **essai gratuit de 30 minutes** (une seule fois par compte) ou **abonnement de 30 jours**. L’administrateur reçoit ta demande et te transmet un PIN de 8 chiffres : saisis-le ici, en privé, dans les 15 minutes. Ne le confonds pas avec le code de connexion Telegram et ne l’envoie jamais dans un groupe.
 3. Lance `python -m smm`. À la première connexion, saisis ton numéro et le code Telegram dans le terminal du compagnon. La session est réutilisée aux lancements suivants.
 4. Laisse le terminal ouvert et renvoie `/start` dans DemondraBot. Ouvre **Mon statut** pour vérifier la connexion, puis **🔐 Authentification** → **➕ Ajouter un compte Instagram** pour connecter ton premier compte.
 
@@ -198,7 +202,7 @@ Si le compagnon est hors ligne, `/start` te rappelle la commande à lancer. Vér
 
 Le compagnon attend l’accord de DemondraBot avant d’écouter les tâches. Il vérifie ensuite ton accès toutes les 30 secondes, sans message dans la conversation. Si le bot ne répond plus pendant 90 secondes, le compagnon s’arrête. Vérifie ta connexion et relance-le une fois le bot disponible. Si une ancienne console s’est fermée brutalement, attends au maximum 90 secondes avant de relancer.
 
-Si l’administrateur retire ton accès, DemondraBot t’envoie un message privé et le compagnon interrompt ses travaux. Pour revenir, demande un nouveau PIN avec `/code`. Ta session Telegram reste sur ton appareil.
+Si ton essai ou ton abonnement expire, le compagnon s’arrête : demande un nouveau PIN avec `/code`. Si l’administrateur retire ton accès, DemondraBot t’envoie un message privé et le compagnon interrompt ses travaux. Pour revenir, demande un nouveau PIN avec `/code`. Ta session Telegram reste sur ton appareil.
 
 Pour retirer le compte enregistré, laisse le compagnon tourner et touche **Automatisation SMM → Retirer mon compte local**. Le bot revient à **Connecter mon Telegram**. Le terminal confirme la suppression de la session ; tu peux ensuite relancer `python -m smm` quand tu souhaites connecter un compte.
 

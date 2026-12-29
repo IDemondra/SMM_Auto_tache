@@ -88,7 +88,8 @@ class CompanionAccess:
                 return REVOKED
             if status in ("busy", "expired"):
                 self.deadline = 0
-                return "Session du compagnon expirée. Relance python -m smm."
+                return ("Session du compagnon expirée ou accès expiré. "
+                        "Pour renouveler, demande un nouveau PIN à @DemondraBot puis relance python -m smm.")
             if status == "ok":
                 self.deadline = started + SMM_ACCESS_TTL
             delay = min(CHECK_INTERVAL, 5) if status is None else CHECK_INTERVAL

@@ -7,6 +7,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 SMM_DIR = Path(__file__).resolve().parents[1]
 FILES = {
+    "LICENSE": "LICENSE",
     "README.md": "README.md",
     "requirements.txt": "requirements.txt",
     "requirements-termux.txt": "requirements-termux.txt",
