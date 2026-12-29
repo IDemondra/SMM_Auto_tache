@@ -42,6 +42,8 @@ from .messages import (
     SMM_OFFLINE_PREFIX,
     SMM_REPORT_PREFIX,
     SMM_REVOKED,
+    TASK_COUNT_HINT,
+    TASK_TYPE_LABELS,
     account_status_lines,
     automation_summary,
     companion_state_payload,
@@ -1012,7 +1014,7 @@ async def resolve_controller(client, distributor_id: int):
 async def _send_controller_notice(client, controller: int, text: str) -> None:
     """Enveloppe les réponses pour que DemondraBot les affiche comme ses messages."""
     if SHUTDOWN_TASK is None:
-        await client.send_message(controller, SMM_REPORT_PREFIX + text)
+        await client.send_message(controller, SMM_REPORT_PREFIX + text, parse_mode=None)
 
 
 async def _shutdown_companion(controller: int, *, remove_session: bool) -> bool:
@@ -1065,7 +1067,7 @@ def load_settings(base: Path, *, legacy: bool = False) -> dict:
 
 
 async def main(base: Path | None = None, *, legacy: bool = False) -> None:
-    global BASE, DB_PATH, CFG, CLIENT, CONTROLLER_ID, NETWORK, DRY_RUN, AUTO_NAVIGATE
+    global BASE, DB_PATH, CFG, CLIENT, CONTROLLER_ID, DRY_RUN, AUTO_NAVIGATE
     global SHUTDOWN_TASK
     BASE = base if base is not None else CONFIG_EXAMPLE.parent
     CONTROLLER_ID = None
@@ -1204,26 +1206,20 @@ def _companion_state(connected=None):
     rows = _account_rows(connected)
     mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
     lines = [f"Écoute active · {mode}"]
-    if TASK_TYPES == SMM_TASK_TYPES["follow"]:
-        lines.append("Tâches : Follow seulement")
-    elif TASK_TYPES == SMM_TASK_TYPES["like"]:
-        lines.append("Tâches : Like seulement")
-    elif TASK_TYPES == SMM_TASK_TYPES["comment"]:
-        lines.append("Tâches : commentaires Instagram")
-    elif TASK_TYPES == SMM_TASK_TYPES["story"]:
-        lines.append("Tâches : stories Instagram")
-    elif TASK_TYPES == SMM_TASK_TYPES["all"]:
-        lines.append("Tâches : Follow, Like, commentaires et stories Instagram")
+    if label := TASK_TYPE_LABELS.get(TASK_TYPES):
+        lines.append(f"Tâches : {label}")
     if RUN_TARGET:
         etat = "en cours" if RUN_ACTIVE else "terminée" if RUN_DONE >= RUN_TARGET else "arrêtée"
-        lines.append(f"Automatisation : {etat} {RUN_DONE}/{RUN_TARGET}")
+        lines.append(f"Automatisation : {etat} · {RUN_DONE}/{RUN_TARGET}")
     elif RUN_ACTIVE or RUN_DONE:
-        etat = "en cours (illimitée)" if RUN_ACTIVE else "arrêtée (illimitée)"
-        lines.append(f"Automatisation : {etat} {RUN_DONE} tâche(s)")
+        etat = "en cours" if RUN_ACTIVE else "arrêtée"
+        lines.append(f"Automatisation sans limite : {etat} · {RUN_DONE} tâche{'s' if RUN_DONE > 1 else ''}")
     if rows and all(online for _, _, online in rows):
         lines.append("Tous tes réseaux sont connectés sur cet appareil.")
+    elif rows:
+        lines.append("Pour reconnecter un compte, touche 🔐 Authentification puis son pseudo.")
     else:
-        lines.append("Pour (re)connecter un réseau : 🔐 Authentification ci-dessous.")
+        lines.append("Pour connecter Instagram, touche 🔐 Authentification puis ➕ Ajouter un compte Instagram.")
     return rows, lines
 
 
@@ -1234,7 +1230,8 @@ async def _send_state_sync(controller: int, *, state=None) -> None:
     try:
         rows, detail = state if state is not None else _companion_state()
         payload = companion_state_payload(rows, detail, running=RUN_ACTIVE and not STOP_REQUESTED)
-        await CLIENT.send_message(controller, payload)
+        # Le Markdown de Telethon supprimerait les doubles tirets bas des pseudos dans le JSON.
+        await CLIENT.send_message(controller, payload, parse_mode=None)
     except Exception as error:
         log.warning("Synchro d'état du compagnon impossible (%s)", type(error).__name__)
 
@@ -1246,6 +1243,8 @@ AUTH_MESSAGES = {
     "closed": "⚠️ Fenêtre {label} fermée avant la confirmation de connexion. Relance 🔐 Authentification.",
     "error": "⚠️ Impossible d’ouvrir la fenêtre {label} sur cet appareil. Dans le terminal du compagnon : "
              "python -m smm --login {domain}",
+    "save_error": "⚠️ Impossible d’enregistrer {label} dans config.json. "
+                  "Vérifie l’espace libre et les droits d’écriture du dossier, puis relance 🔐 Authentification.",
 }
 
 
@@ -1260,20 +1259,24 @@ async def _run_auth(prof: dict, label: str, controller: int, created: bool = Fal
     if outcome not in AUTH_MESSAGES:
         outcome = "error"
     if outcome == "ok":
-        detected = await automation.rename_generic_instagram_profile(prof, cfg=CFG, base=BASE)
-        if created:
-            automation.save_instagram_profile(prof, cfg=CFG, base=BASE)
-        if detected:
-            key = automation.profile_key(prof)
-            label = f"Instagram @{detected}" if domain == "instagram.com" else label
+        try:
+            detected = await automation.rename_generic_instagram_profile(prof, cfg=CFG, base=BASE)
+            if created:
+                automation.save_instagram_profile(prof, cfg=CFG, base=BASE)
+            if detected:
+                key = automation.profile_key(prof)
+                label = f"Instagram @{detected}"
+        except OSError as error:
+            log.warning("Enregistrement du profil impossible (%s)", type(error).__name__)
+            outcome = "save_error"
     message = AUTH_MESSAGES[outcome].format(label=label, domain=key)
-    connected = None
+    state = None
     if outcome == "ok":
-        connected = connected_accounts()
-        message += "\n" + networks_state([*connected, key])
+        state = _companion_state([*connected_accounts(), key])
+        message += "\n" + "\n".join(_account_lines(state[0]))
     try:
-        if connected is not None:
-            await _send_state_sync(controller, state=_companion_state(connected))
+        if state is not None:
+            await _send_state_sync(controller, state=state)
         await _send_controller_notice(CLIENT, controller, message)
     except Exception as error:
         log.warning("Réponse d’authentification non envoyée (%s)", type(error).__name__)
@@ -1291,7 +1294,10 @@ async def start_auth(domain: str, label: str, controller: int, account=None) -> 
             if automation.profile_session_cookie_names(prof, BASE):
                 automation.save_instagram_profile(prof, cfg=CFG, base=BASE)
                 created = False
-        except Exception as error:
+        except OSError as error:
+            log.warning("Enregistrement du profil impossible (%s)", type(error).__name__)
+            return await _send_controller_notice(CLIENT, controller, AUTH_MESSAGES["save_error"].format(label=label))
+        except (RuntimeError, ValueError) as error:
             log.warning("Création du profil Instagram impossible (%s)", type(error).__name__)
     if not prof:
         await _send_controller_notice(
@@ -1386,8 +1392,6 @@ async def _automation_loop(controller: int) -> None:
         FLAGGED_ACCOUNTS.clear()
         AUTO_FIX_SENT.clear()
         while RUN_ACTIVE and not STOP_REQUESTED and (not RUN_TARGET or RUN_DONE < RUN_TARGET):
-            if STOP_REQUESTED or not RUN_ACTIVE:
-                break
             _require_access()
             if continuation:
                 prompts, steps, chosen, candidates = [], continuation, "", []
@@ -1517,14 +1521,12 @@ async def control(text: str, controller: int) -> None:
             display = f"{SMM_AUTH_NETWORKS[domain]} @{account}" if account else base
             await start_auth(domain, display, controller, account=account)
         return
-    start_prefix = "DemondraBot · " + SMM_ACTIONS["start"] + " : "
-    if text.startswith(start_prefix):
-        raw = text[len(start_prefix):].strip()
+    start = "DemondraBot · " + SMM_ACTIONS["start"]
+    if text == start or text.startswith(start + " : "):
+        raw = text.removeprefix(start).removeprefix(" : ").strip()
         match = re.fullmatch(rf"(?:({'|'.join(SMM_TASK_TYPES)}):)?([0-9]{{1,5}})", raw)
         if not match or not 0 <= int(match.group(2)) <= 10000:
-            await _send_controller_notice(
-                CLIENT, controller, "Entre 0 (illimité, arrêt manuel) ou un nombre entre 1 et 10000 tâches, par exemple : "
-                f"DemondraBot · {SMM_ACTIONS['start']} : 3")
+            await _send_controller_notice(CLIENT, controller, TASK_COUNT_HINT)
             return
         task_types = match.group(1) or "both"  # ancien format sans type = les deux
         count = int(match.group(2))
@@ -1535,7 +1537,7 @@ async def control(text: str, controller: int) -> None:
                 "Aucune tâche n’a démarré.\n"
                 "Pour lancer des tâches : règle SMM_DRY_RUN=false dans smm/.env, puis relance python -m smm.")
             return
-        elif AUTOMATION_TASK is not None and not AUTOMATION_TASK.done():
+        if AUTOMATION_TASK is not None and not AUTOMATION_TASK.done():
             reply = (f"⏳ Automatisation déjà en cours : {RUN_DONE} tâche(s) (illimitée, arrêt manuel)."
                      if not RUN_TARGET else
                      f"⏳ Automatisation déjà en cours : {RUN_DONE}/{RUN_TARGET} tâche(s).")
@@ -1551,16 +1553,11 @@ async def control(text: str, controller: int) -> None:
             RUN_ACTIVE = True
             STOP_REQUESTED = False
             AUTOMATION_TASK = asyncio.create_task(_automation_loop(controller))
-            reply = ("▶ Automatisation commencée : sans objectif, elle tournera jusqu'à ton arrêt."
+            reply = ("▶ Automatisation commencée sans objectif. Touche ⏹ Stop pour l’arrêter."
                      if not count else
-                     f"▶ Automatisation commencée : objectif {count} tâche(s). Elle s'arrêtera seule à la fin.")
+                     f"▶ Automatisation commencée. Arrêt automatique après {count} tâche{'s' if count > 1 else ''}.")
         await _send_state_sync(controller)
         await _send_controller_notice(CLIENT, controller, reply)
-        return
-    if text == "DemondraBot · " + SMM_ACTIONS["start"]:
-        await _send_controller_notice(
-            CLIENT, controller, "Indique le nombre de tâches (0 = illimité jusqu'à ton arrêt ; sinon 1 à 10000), par exemple : "
-            f"DemondraBot · {SMM_ACTIONS['start']} : 3")
         return
     action = next((key for key, label in SMM_ACTIONS.items()
                    if text == "DemondraBot · " + label), None)
@@ -1596,6 +1593,8 @@ async def control(text: str, controller: int) -> None:
         reply += (f"\nLiens enregistrés : {sum(counts.values())}\n"
                   f"Like : {counts.get('like', 0)} · Follow : {counts.get('follow', 0)} · "
                   f"Commentaire : {counts.get('comment', 0)} · Visite : {counts.get('visit', 0)}")
+        if counts.get("story"):
+            reply += f" · Story : {counts['story']}"
     elif action == "settings":
         reply += f"\nNavigation automatique : {'oui' if AUTO_NAVIGATE else 'non'}\nRéglages dans le fichier .env local."
     await _send_state_sync(controller, state=state)
@@ -1693,7 +1692,7 @@ async def _run_session(entity, access: CompanionAccess, handlers: set) -> None:
             print("⏰ Aucune réponse du distributeur dans le délai imparti.")
         return
 
-    log.info("Compagnon connecté (%s). Envoie /start à @DemondraBot.", BASE)
+    log.info("Compagnon connecté. Dans @DemondraBot, touche 🏠 Menu puis 📊 Mon statut.")
     await _send_state_sync(access.peer.id)
 
     @CLIENT.on(events.NewMessage(chats=entity, incoming=True))

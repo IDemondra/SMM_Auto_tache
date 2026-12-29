@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 /config.json
+/config.json.tmp
 
 # Données générées par les lancements et connexions
 *.db

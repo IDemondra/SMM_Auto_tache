@@ -11,9 +11,9 @@ from .messages import SMM_ACCESS_PREFIX, SMM_ACCESS_TTL
 CHECK_INTERVAL = SMM_ACCESS_TTL // 3
 CHECK_TIMEOUT = 12
 OFFLINE_TIMEOUT = 600  # coupure serveur tolérée avant abandon (redéploiement Docker inclus)
-UNAVAILABLE = ("DemondraBot ne confirme plus l’accès. Vérifie la connexion et le mode inline "
-               "du bot, puis relance python -m smm.")
-REVOKED = "Accès SMM retiré. Pour demander un nouvel accès, envoie /code à @DemondraBot."
+UNAVAILABLE = ("DemondraBot ne confirme plus l’accès. Vérifie ta connexion et touche 🏠 Menu dans @DemondraBot. "
+               "Quand le bot répond, relance python -m smm. Si le problème persiste, préviens l’administrateur.")
+REVOKED = "Accès SMM retiré. Dans @DemondraBot, touche 🔑 Demander un PIN ou envoie /code."
 
 
 def _clock() -> float:
@@ -58,9 +58,10 @@ class CompanionAccess:
             started = _clock()
             status = await self._check("open", CHECK_TIMEOUT)
         if status == "busy":
-            raise SystemExit(f"Un autre compagnon est actif sur ce compte. Ferme-le ou attends {SMM_ACCESS_TTL} secondes.")
+            raise SystemExit("Un autre compagnon est actif sur ce compte. Ferme son terminal avec Ctrl+C. "
+                             f"S’il est déjà fermé, attends {SMM_ACCESS_TTL} secondes puis relance python -m smm.")
         if status in ("revoked", "denied"):
-            raise SystemExit("Accès SMM refusé. Envoie /start à @DemondraBot avec ce compte et demande un PIN.")
+            raise SystemExit("Accès SMM refusé. Ouvre @DemondraBot avec ce compte et touche 🔑 Demander un PIN.")
         if status != "ok" or _clock() >= started + SMM_ACCESS_TTL:
             raise SystemExit(UNAVAILABLE)
         self.deadline = started + SMM_ACCESS_TTL
@@ -88,8 +89,9 @@ class CompanionAccess:
                 return REVOKED
             if status in ("busy", "expired"):
                 self.deadline = 0
-                return ("Session du compagnon expirée ou accès expiré. "
-                        "Pour renouveler, demande un nouveau PIN à @DemondraBot puis relance python -m smm.")
+                return ("Session expirée. Dans @DemondraBot, touche 📊 Mon statut ou envoie /start pour vérifier ton accès. "
+                        "Si ton essai ou ton abonnement est terminé, touche 🔑 Demander un PIN ou envoie /code. "
+                        "Ferme toute autre console SMM, puis relance python -m smm.")
             if status == "ok":
                 self.deadline = started + SMM_ACCESS_TTL
             delay = min(CHECK_INTERVAL, 5) if status is None else CHECK_INTERVAL

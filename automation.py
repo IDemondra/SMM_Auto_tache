@@ -396,8 +396,12 @@ async def _view_all_stories(page, cfg: dict) -> None:
 
 
 def _domain_core(domain: str) -> str:
-    dom = str(domain or "").lower().removeprefix("www.")
-    return dom[:-4] if dom.endswith(".com") else dom
+    return str(domain or "").lower().removeprefix("www.").removesuffix(".com")
+
+
+def valid_profile_name(name: str) -> bool:
+    # Le pseudo non vide sert aussi de nom de dossier et doit tenir dans un bouton Telegram.
+    return bool(re.fullmatch(r"[\w.-]*[\w-]", name) and len(f"authclient:instagram.com:{name}".encode()) <= 64)
 
 
 def profile_account_id(prof: dict) -> str:
@@ -459,11 +463,14 @@ def login_profile_for(url: str, cfg: dict, account: str | None = None) -> dict |
 async def manual_login(domain_arg: str, *, cfg: dict, base: Path) -> None:
     """Connexion manuelle dans une vraie fenêtre (PC) : la session du profil
     (cookies) est sauvegardée dans sessions/<réseau>/ et réutilisée par le bot."""
+    domain, separator, account = domain_arg.partition(":")
+    named = separator and _domain_core(domain) == "instagram"
+    if named and not valid_profile_name(account.removeprefix("@")):
+        raise SystemExit("Pseudo Instagram invalide. Exemple : python -m smm --login instagram.com:alice")
     prof = find_login_profile(domain_arg, cfg)
     created = False
-    if not prof and ":" in domain_arg \
-            and domain_arg.split(":", 1)[0].lower().removeprefix("www.") == "instagram.com":
-        prof = ensure_instagram_profile(domain_arg.split(":", 1)[1], cfg=cfg, base=base, persist=False)
+    if not prof and named:
+        prof = ensure_instagram_profile(account, cfg=cfg, base=base, persist=False)
         created = True
     if not prof:
         domaines = ", ".join(p.get("domain", "?") for p in cfg.get("logins", [])) or "(aucun profil)"
@@ -476,22 +483,22 @@ async def manual_login(domain_arg: str, *, cfg: dict, base: Path) -> None:
         ctx = await pw.chromium.launch_persistent_context(
             str(base / data_dir), **launch_kw, **_context_kw(cfg)
         )
-        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-        await page.goto(prof.get("url") or f"https://{prof['domain']}",
-                        wait_until="domcontentloaded", timeout=60000)
-        print(f"Fenêtre ouverte sur {prof['domain']} : connecte-toi manuellement,")
-        print("résous le captcha éventuel, puis reviens ici.")
-        await asyncio.to_thread(input, "Après connexion réussie, appuie sur Entrée pour sauvegarder la session… ")
-        await ctx.close()
-        detected = await rename_generic_instagram_profile(prof, cfg=cfg, base=base)
-        confirmed = not created or bool(profile_session_cookie_names(prof, base))
-        if confirmed and created:
-            save_instagram_profile(prof, cfg=cfg, base=base)
-        if confirmed:
-            print(f"Session {prof['domain']} sauvegardée dans {data_dir}/"
-                  + (f" Compte : @{detected}" if detected else ""))
-        else:
-            print(f"Aucune session confirmée : profil @{prof.get('account')} non enregistré dans config.json.")
+        try:
+            page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+            await page.goto(prof.get("url") or f"https://{prof['domain']}",
+                            wait_until="domcontentloaded", timeout=60000)
+            print(f"Connecte-toi à {prof['domain']} dans la fenêtre ouverte, puis reviens ici.")
+            await asyncio.to_thread(input, "Après connexion réussie, appuie sur Entrée pour sauvegarder la session… ")
+        finally:
+            await ctx.close()
+    if created and not profile_session_cookie_names(prof, base):
+        print(f"Aucune session confirmée : profil @{prof.get('account')} non enregistré dans config.json.")
+        return
+    detected = await rename_generic_instagram_profile(prof, cfg=cfg, base=base)
+    if created:
+        save_instagram_profile(prof, cfg=cfg, base=base)
+    print(f"Session {prof['domain']} sauvegardée dans {data_dir}/"
+          + (f" Compte : @{detected}" if detected else ""))
 
 
 async def _submit_login(page, prof: dict, user: str, password: str) -> None:
@@ -698,9 +705,11 @@ def _save_config(cfg: dict, base: Path) -> None:
 
 def save_instagram_profile(prof: dict, *, cfg: dict, base: Path) -> dict:
     """Enregistre un profil temporaire seulement après confirmation de sa session."""
-    if not any(p is prof for p in cfg.get("logins", [])):
-        cfg.setdefault("logins", []).append(prof)
-    _save_config(cfg, base)
+    profiles = cfg.get("logins", [])
+    if not any(p is prof for p in profiles):
+        profiles = [*profiles, prof]
+    _save_config({**cfg, "logins": profiles}, base)
+    cfg["logins"] = profiles
     return prof
 
 
@@ -708,6 +717,8 @@ def ensure_instagram_profile(label: str | None = None, *, cfg: dict, base: Path,
                              persist: bool = True) -> dict:
     """Profil Instagram demandé, créé et sauvegardé s'il n'existe pas encore (sans limite de nombre)."""
     wanted = (label or "").strip().lstrip("@")
+    if label is not None and not valid_profile_name(wanted):
+        raise ValueError("Pseudo Instagram invalide.")
     prof = find_login_profile("instagram.com", cfg, account=wanted or None) if wanted else None
     if prof is not None:
         return prof
@@ -727,18 +738,14 @@ def ensure_instagram_profile(label: str | None = None, *, cfg: dict, base: Path,
     while folder in existing_dirs:
         folder = f"{base_folder}-{suffix}"
         suffix += 1
-    prof = dict(template)
+    prof = {k: v for k, v in template.items() if k not in ("label", "username", "distributor_label")}
     prof["account"] = wanted
     prof["user_data_dir"] = folder
     prof["cookies_file"] = f"{folder}_cookies.json"
     env_base = re.sub(r"[^A-Z0-9]+", "_", wanted.upper()).strip("_") or "COMPTE"
     prof["env_user"] = f"IG_{env_base}_USERNAME"
     prof["env_pass"] = f"IG_{env_base}_PASSWORD"
-    prof.pop("distributor_label", None)
-    if persist:
-        cfg.setdefault("logins", []).append(prof)
-        _save_config(cfg, base)
-    return prof
+    return save_instagram_profile(prof, cfg=cfg, base=base) if persist else prof
 
 
 async def rename_generic_instagram_profile(prof: dict, *, cfg: dict, base: Path) -> str:
@@ -755,9 +762,11 @@ async def rename_generic_instagram_profile(prof: dict, *, cfg: dict, base: Path)
     if any(other is not prof and profile_account_id(other) == detected.casefold()
            for other in profiles_for_domain("instagram.com", cfg)):
         return ""
+    profiles = cfg.get("logins", [])
+    if any(p is prof for p in profiles):
+        updated = [{**p, "account": detected} if p is prof else p for p in profiles]
+        _save_config({**cfg, "logins": updated}, base)
     prof["account"] = detected
-    if any(p is prof for p in cfg.get("logins", [])):
-        _save_config(cfg, base)
     return detected
 
 

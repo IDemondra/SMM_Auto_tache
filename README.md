@@ -152,11 +152,11 @@ cd ~/smm-client
 python -m smm
 ```
 
-À la première connexion Telegram, saisis ton numéro et ton code uniquement dans le terminal. Laisse Termux ouvert, renvoie `/start` à DemondraBot avec le même compte et vérifie tes comptes Instagram dans **📊 Mon statut**.
+À la première connexion Telegram, saisis ton numéro et ton code uniquement dans le terminal. Laisse Termux ouvert, touche **🏠 Menu** dans DemondraBot avec le même compte et vérifie tes comptes Instagram dans **📊 Mon statut**.
 
 Les tâches utilisent Chromium sans fenêtre par défaut (`"headless": true`). La vue mobile est automatique avec `"mobile": null`. Pour ouvrir une fenêtre avec **🔐 Authentification** ou **➕ Ajouter un compte Instagram** depuis Telegram, effectue l’étape 5 dans ce terminal avant de lancer `python -m smm`.
 
-En [veille profonde](https://developer.android.com/training/monitoring-device-state/doze-standby), Android peut couper le réseau ou suspendre Termux. Après 90 secondes sans confirmation, l’autorisation temporaire expire. Au réveil, relance le compagnon si nécessaire. Ton accès reste valable jusqu’à la fin de ton essai (30 minutes) ou de ton abonnement (30 jours) ; ensuite, demande un nouveau PIN avec `/code`.
+En [veille profonde](https://developer.android.com/training/monitoring-device-state/doze-standby), Android peut couper le réseau ou suspendre Termux. Après 90 secondes sans confirmation, la session du compagnon expire. Au réveil, relance-le si nécessaire. Ton accès reste valable jusqu’à la fin de ton essai (30 minutes) ou de ton abonnement (30 jours).
 
 #### Dépannage sous Termux
 
@@ -196,15 +196,17 @@ PY
 1. Aucun `.env` à remplir : les identifiants d’application Telegram sont intégrés au code. Copie `.env.example` vers `.env` uniquement si tu veux régler une variable facultative (`SMM_DRY_RUN`, `SMM_ACCOUNT_USERNAME`…).
 2. Dans ton chat privé avec [DemondraBot](https://t.me/DemondraBot), envoie `/start`, appuie sur **🔑 Demander un PIN**, puis choisis ton offre : **essai gratuit de 30 minutes** (une seule fois par compte) ou **abonnement de 30 jours**. L’administrateur reçoit ta demande et te transmet un PIN de 8 chiffres : saisis-le ici, en privé, dans les 15 minutes. Ne le confonds pas avec le code de connexion Telegram et ne l’envoie jamais dans un groupe.
 3. Lance `python -m smm`. À la première connexion, saisis ton numéro et le code Telegram dans le terminal du compagnon. La session est réutilisée aux lancements suivants.
-4. Laisse le terminal ouvert et renvoie `/start` dans DemondraBot. Ouvre **Mon statut** pour vérifier la connexion, puis **🔐 Authentification** → **➕ Ajouter un compte Instagram** pour connecter ton premier compte.
+4. Laisse le terminal ouvert et touche **🏠 Menu** dans DemondraBot. Ouvre **📊 Mon statut** pour vérifier la connexion, puis **🔐 Authentification** → **➕ Ajouter un compte Instagram** pour connecter ton premier compte.
 
-Si le compagnon est hors ligne, `/start` te rappelle la commande à lancer. Vérifie que la console utilise bien le compte qui a validé le PIN. Chaque installation garde sa session Telegram et ses profils de navigateur en local. Pour un autre compte Telegram, utilise un dossier séparé, extrait du ZIP d’origine.
+Si le compagnon est hors ligne, **🏠 Menu** te rappelle la commande à lancer. Vérifie que la console utilise bien le compte qui a validé le PIN. Chaque installation garde sa session Telegram et ses profils de navigateur en local. Pour un autre compte Telegram, utilise un dossier séparé, extrait du ZIP d’origine.
 
 Le compagnon attend l’accord de DemondraBot avant d’écouter les tâches. Il vérifie ensuite ton accès toutes les 30 secondes, sans message dans la conversation. Si le bot ne répond plus pendant 90 secondes, le compagnon s’arrête. Vérifie ta connexion et relance-le une fois le bot disponible. Si une ancienne console s’est fermée brutalement, attends au maximum 90 secondes avant de relancer.
 
-Si ton essai ou ton abonnement expire, le compagnon s’arrête : demande un nouveau PIN avec `/code`. Si l’administrateur retire ton accès, DemondraBot t’envoie un message privé et le compagnon interrompt ses travaux. Pour revenir, demande un nouveau PIN avec `/code`. Ta session Telegram reste sur ton appareil.
+**📊 Mon statut** affiche ton offre, la date et l’heure d’expiration en UTC et le temps restant, même si le compagnon est arrêté. Touche à nouveau le bouton pour actualiser le décompte. Sous 24 heures, il indique les heures et minutes restantes. Un accès permanent n’a pas d’échéance.
 
-Pour retirer le compte enregistré, laisse le compagnon tourner et touche **Automatisation SMM → Retirer mon compte local**. Le bot revient à **Connecter mon Telegram**. Le terminal confirme la suppression de la session ; tu peux ensuite relancer `python -m smm` quand tu souhaites connecter un compte.
+Touche **🔑 Renouveler**, sélectionne l’abonnement et envoie le nouveau PIN en privé. Les 30 jours s’ajoutent au temps restant. Si ton accès expire ou est retiré, le compagnon s’arrête et ta session Telegram reste sur ton appareil. Pour revenir, touche **🔑 Demander un PIN**. **🆔 Mon ID** affiche l’identifiant à communiquer à l’administrateur. Les commandes `/start`, `/id`, `/code` et `/statut` restent disponibles.
+
+Dans **🤖 Automatisation SMM**, tu peux consulter tes statistiques et tes paramètres. **Arrêter la connexion locale** conserve la session Telegram. Pour la supprimer, choisis **Retirer mon compte local** et confirme. Attends la confirmation dans le terminal avant de relancer `python -m smm`.
 
 ## Automatisation Instagram
 
@@ -218,7 +220,7 @@ Tu peux ajouter des comptes Instagram sans limite, même quand tous les comptes 
 
 Une fois le tour terminé, le compagnon attend entre **20 et 60 secondes** avant de mélanger à nouveau les comptes. Avec un seul compte, il attend aussi entre deux passages et reprend directement ce compte. **Stop** interrompt la pause. La progression est conservée et la recherche se termine dès que l’objectif est atteint.
 
-Pendant l’automatisation, **⏹ Stop** remplace **🤖 Automatisation SMM** dans le clavier Telegram. Une tâche déjà lancée peut se terminer. Le bilan indique le total réalisé sur l’objectif, ou le total seul en mode illimité, puis le nombre de commentaires, de likes et de follows. Le bouton de démarrage revient avec le bilan.
+Ouvre **🤖 Automatisation SMM → Commencer l’automatisation**. Indique un nombre de 1 à 10 000 ou `0` pour une série sans limite. Choisis ensuite Follow, Like, Follow + Like, Commentaires, Stories ou **Tout**. Pendant la série, **⏹ Stop** apparaît à côté du menu. La tâche en cours peut se terminer avant le bilan.
 
 Si Instagram indique qu’une publication ou un profil est indisponible (HTTP 404 ou 410, message reconnu en français ou en anglais, redirection vers l’accueil ou vers le profil de l’auteur), le compagnon clique sur **Skip** sans attendre le bouton d’action. Il fait de même si le bouton **Like** ou **Follow**, le champ de commentaire ou le bouton **Publier** reste introuvable. Il skippe aussi directement un clic **Like**/**Follow** effectué dont l’état attendu ne se confirme pas, sans chercher pourquoi. Un commentaire non confirmé après le clic **Publier** et un **Follow** non confirmé pendant la vérification ou la preuve sont aussi skipés directement. Si le **Follow** reste impossible à vérifier et qu’aucun bouton **Skip** unique n’est disponible, la série s’arrête et le compagnon te prévient. Une tâche ignorée ne compte pas dans le bilan. Pour une tâche **Stories**, le compagnon ouvre le viewer et avance avec la flèche droite jusqu’à sa fermeture avant de valider ; si le viewer ne s’ouvre pas ou ne se termine pas, la tâche est skipée.
 
@@ -232,6 +234,6 @@ Si une image masque la dernière tâche, le compagnon consulte les messages pré
 
 Une tâche entre dans le bilan quand sa validation a été envoyée. Le compagnon attend la prochaine tâche du distributeur et l’enchaîne sans délai aléatoire par défaut. Le reçu de crédit ne déclenche aucune tâche.
 
-Pour publier des commentaires, choisis **➕❤️💬 Tout** au démarrage d’une boucle (commentaires et stories, rares, n’y sont inclus qu’en mode Tout). Le compagnon reprend le texte fourni par SMM Kingdom. Il vérifie que le commentaire est visible après rechargement avant de le valider auprès du distributeur et garde une trace de la tentative par publication et profil. Les commentaires ne génèrent ni capture d’écran ni message individuel de réussite. Si le texte reste ambigu, la tâche est traitée manuellement ; si la publication reste incertaine après le clic, elle est skipée directement.
+Pour les commentaires, le compagnon reprend le texte fourni par SMM Kingdom. Il vérifie que le commentaire est visible après rechargement avant de le valider auprès du distributeur et garde une trace de la tentative par publication et profil. Les commentaires ne génèrent ni capture d’écran ni message individuel de réussite. Si le texte reste ambigu, la tâche est traitée manuellement ; si la publication reste incertaine après le clic, le compagnon passe à la tâche suivante.
 
 Le compagnon démarre en mode réel. Pour repasser en lecture seule (détection et rapports, aucune exécution), pose `SMM_DRY_RUN=true` dans `.env` (ou `smm/.env` depuis son dossier parent) avant de le lancer. Garde privés ton `.env`, ton fichier de session Telegram et tes profils navigateur.

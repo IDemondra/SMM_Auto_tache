@@ -20,6 +20,15 @@ SMM_TASK_TYPES = {
     "story": frozenset({"story"}),
     "all": frozenset({"follow", "like", "comment", "story"}),
 }
+TASK_TYPE_LABELS = {
+    SMM_TASK_TYPES["follow"]: "Follow seulement",
+    SMM_TASK_TYPES["like"]: "Like seulement",
+    SMM_TASK_TYPES["comment"]: "commentaires Instagram",
+    SMM_TASK_TYPES["story"]: "stories Instagram",
+    SMM_TASK_TYPES["all"]: "Follow, Like, commentaires et stories Instagram",
+}
+TASK_COUNT_HINT = ("Envoie un nombre entier de 1 à 10000, par exemple 3.\n"
+                   "Envoie 0 pour continuer jusqu’à ce que tu touches ⏹ Stop.")
 SMM_AUTH_NETWORKS = {"instagram.com": "Instagram"}
 SMM_AUTH_PREFIX = "DemondraBot · 🔐 Connecter "
 SMM_OFFLINE_PREFIX = "🔌 Arrêt du compagnon"
@@ -69,12 +78,12 @@ def automation_summary(counts: dict[str, int], target: int, reason: str) -> str:
     labels = {"comment": "commentaire", "like": "like", "follow": "follow"}
     if counts.get("visit"):
         labels["visit"] = "visite"
-    if counts.get("story"):
-        labels["story"] = "stories"
     details = []
     for action, label in labels.items():
         count = counts.get(action, 0)
         details.append(f"{count} {label}{'s' if count > 1 else ''}")
+    if stories := counts.get("story"):
+        details.append(f"{stories} {'story' if stories == 1 else 'stories'}")
     return (f"🏁 Automatisation terminée\nTotal des tâches effectuées · {progress}\n"
             f"{', '.join(details)}\n{reason}")
 
@@ -82,8 +91,7 @@ def automation_summary(counts: dict[str, int], target: int, reason: str) -> str:
 def account_status_lines(rows, *, telegram_connected: bool = True) -> list[str]:
     """Bloc « Comptes connectés » depuis des lignes (libellé, connecté), multi-comptes inclus."""
     lines = ["👤 Comptes connectés",
-             f"{'✅' if telegram_connected else '❌'} Telegram : "
-             f"{'connecté' if telegram_connected else 'non connecté'}"]
+             "✅ Telegram : connecté" if telegram_connected else "❌ Telegram : non connecté"]
     for label, connected in rows:
         if not connected and label == "Instagram":
             continue

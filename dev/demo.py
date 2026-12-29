@@ -23,9 +23,9 @@ async def say(msg: str) -> None:
 
 
 class DemoClient(FakeClient):
-    async def send_message(self, entity, text):
+    async def send_message(self, entity, text, **kwargs):
         await say(f"🤖 USERBOT -> Smm Kingdom : « {text} »")
-        return await super().send_message(entity, text)
+        return await super().send_message(entity, text, **kwargs)
 
     async def send_file(self, entity, file):
         await say("🤖 USERBOT -> Smm Kingdom : 📸 envoi de la capture-preuve")

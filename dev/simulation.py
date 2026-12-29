@@ -43,7 +43,7 @@ class FakeClient:
     async def get_dialogs(self, limit=300):
         return [SimpleNamespace(entity=SimpleNamespace(id=424242, username="SmmKingdom"))]
 
-    async def send_message(self, entity, text):
+    async def send_message(self, entity, text, **kwargs):
         self.sent.append((entity, text))
         nid = max(m.id for m in self.messages) + 1
         self.messages.append(SimpleNamespace(id=nid, text=text, out=True, buttons=[]))
