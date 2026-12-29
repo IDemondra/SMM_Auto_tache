@@ -177,19 +177,17 @@ async def simulate():
 
     # Boucle précise : Completed déclenche la tâche suivante, arrêt à l'objectif.
     smm.CLIENT = FakeClient()
-    smm.PAUSED = False
     smm.PENDING_PROOF = {}
     avant_boucle = len(executed)
     await smm.control("DemondraBot · " + smm.SMM_ACTIONS["start"] + " : 2", 9052862031)
     await asyncio.wait_for(smm.AUTOMATION_TASK, timeout=15)
     assert len(executed) == avant_boucle + 2, executed
-    assert smm.RUN_DONE == 2 and smm.RUN_TARGET == 2 and smm.PAUSED
+    assert smm.RUN_DONE == 2 and smm.RUN_TARGET == 2 and not smm.RUN_ACTIVE
     assert any("2/2" in t for _, t in smm.CLIENT.sent), smm.CLIENT.sent
     assert [t for entity, t in smm.CLIENT.sent if entity == 424242][-5:] == [
         "📝Tasks📝", "Instagram", "compte_x", "✅Completed", "✅Completed",
     ]
     print("[OK] boucle précise : 2 tâches validées à la suite puis arrêt à l'objectif")
-    smm.PAUSED = False
 
     # Authentification locale relayée par DemondraBot : fenêtre simulée, aucun navigateur
     async def fake_open_auth(prof):

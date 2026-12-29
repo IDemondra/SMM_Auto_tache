@@ -75,7 +75,6 @@ NETWORK = "instagram"
 DRY_RUN = False
 TASK_TYPES = SMM_TASK_TYPES["both"]
 AUTO_NAVIGATE = False
-PAUSED = False
 RUN_TARGET = 0  # nombre de tâches demandé avec ▶ Commencer l'automatisation
 RUN_DONE = 0  # tâches prises en charge pendant la boucle en cours
 RUN_COUNTS: Counter[str] = Counter()
@@ -268,7 +267,7 @@ def _button_index(msg, allowed) -> int | None:
 async def _skip_task(msg, action: str, alternate=None) -> TaskResult | None:
     """La tâche est déjà réservée en base. Le clavier peut accompagner le texte du commentaire."""
     _require_access()
-    if PAUSED or STOP_REQUESTED:
+    if STOP_REQUESTED:
         return None
     index = _button_index(msg, SKIP_WORDS)
     if index is None and alternate is not None and alternate is not msg:
@@ -315,7 +314,7 @@ def _requests_proof(msg, text):
 
 async def _recapture_follow(key, run) -> str:
     account = _pending_account(key)
-    if (not RUN_ACTIVE or run is not AUTOMATION_TASK or PAUSED or STOP_REQUESTED
+    if (not RUN_ACTIVE or run is not AUTOMATION_TASK or STOP_REQUESTED
             or key != LAST_TASK or not account or account != SELECTED_ACCOUNT):
         raise RuntimeError("Impossible de retrouver le compte du Follow en cours.")
     task = automation.make_task(key[2], "follow", cfg=CFG, account=account)
@@ -326,7 +325,7 @@ async def _recapture_follow(key, run) -> str:
             or not Path(task["screenshot"]).is_file()):
         raise automation.UnconfirmedClick("Abonnement non confirmé sur le profil demandé.")
     if (not RUN_ACTIVE or run is not AUTOMATION_TASK or key != LAST_TASK
-            or account != SELECTED_ACCOUNT or PAUSED or STOP_REQUESTED):
+            or account != SELECTED_ACCOUNT or STOP_REQUESTED):
         raise RuntimeError("Impossible de confirmer l’abonnement et de reprendre la capture.")
     return task["screenshot"]
 
@@ -384,7 +383,7 @@ async def execute_task(task: dict) -> None:
 
 def _comment_allowed() -> bool:
     _require_access()
-    return RUN_ACTIVE and "comment" in TASK_TYPES and not (DRY_RUN or PAUSED or STOP_REQUESTED)
+    return RUN_ACTIVE and "comment" in TASK_TYPES and not (DRY_RUN or STOP_REQUESTED)
 
 
 async def _comment_report(text: str, photo: str | None = None) -> None:
@@ -470,14 +469,14 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
 
 
 def _count_executed_task(action: str) -> None:
-    """Comptabilise une tâche de la boucle ; l'objectif atteint met en pause."""
-    global RUN_DONE, PAUSED
+    """Comptabilise une tâche de la boucle ; l'objectif atteint arrête la série."""
+    global RUN_DONE, RUN_ACTIVE
     if not RUN_ACTIVE:
         return
     RUN_COUNTS[action] += 1
     RUN_DONE = sum(RUN_COUNTS.values())
     if RUN_TARGET and RUN_DONE >= RUN_TARGET:
-        PAUSED = True
+        RUN_ACTIVE = False
 
 
 def _network_domain(network: str | None = None) -> str | None:
@@ -517,8 +516,6 @@ async def on_message(msg, account=None) -> TaskResult | None:
         return  # nos propres envois (navigation) : pas une tâche
     text = _message_text(msg) or getattr(msg, "caption", None) or ""
     urls = extract_task_urls(msg)
-    if PAUSED and (urls or (not PENDING_PROOF and not COMPLETE_PENDING)):
-        return  # en pause : seuls la preuve et son bouton Complet passent encore
     if DRY_RUN:
         for url in urls:
             action = guess_action(text, url)
@@ -561,7 +558,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
                     _count_executed_task("follow")
                 await report_owner(f"✅ Follow confirmé auprès du distributeur après la capture.\n{key[2]}")
                 return
-    if PAUSED or STOP_REQUESTED:
+    if STOP_REQUESTED:
         return  # preuve/Complet ci-dessus : fin d'une tâche déjà exécutée, toujours traités
     if not urls and AUTO_NAVIGATE and not RUN_ACTIVE and CLIENT is not None:
         if "choose social network" in text.casefold():
@@ -575,7 +572,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
                 async with TASK_LOCK:
                     profiles = await _rotation_profiles(domain)
                 accounts = _matching_accounts(labels, profiles, domain)
-                if len(accounts) == 1 and not (RUN_ACTIVE or PAUSED or STOP_REQUESTED):
+                if len(accounts) == 1 and not (RUN_ACTIVE or STOP_REQUESTED):
                     label = accounts[0]
                     SELECTED_ACCOUNT = profiles.get(_account_label_key(label)) or _account_key_for(domain, label)
                     await CLIENT.send_message(DISTRIBUTOR_ID, label)
@@ -589,7 +586,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
             LAST_TASK = (DISTRIBUTOR_ID, msg.id, urls[-1])
         async with TASK_LOCK:
             _require_access()
-            if PAUSED or STOP_REQUESTED or (RUN_ACTIVE and RUN_TARGET and RUN_DONE >= RUN_TARGET):
+            if STOP_REQUESTED or (RUN_ACTIVE and RUN_TARGET and RUN_DONE >= RUN_TARGET):
                 return
             for url in urls:
                 action = guess_action(text, url)
@@ -612,7 +609,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
                         continue
                 await automation.wait_between_tasks(LAST_FINISHED, CFG)
                 _require_access()
-                if PAUSED or STOP_REQUESTED:
+                if STOP_REQUESTED:
                     return
                 comment_text, validation_message, text_message = None, msg, msg
                 if action == "comment":
@@ -648,17 +645,17 @@ async def send_and_wait(client, entity, text: str, timeout: float = 20, interval
     _require_access()
     if DRY_RUN:
         raise RuntimeError("Envoi bloqué en lecture seule.")
-    if RUN_ACTIVE and (PAUSED or STOP_REQUESTED):
+    if RUN_ACTIVE and (STOP_REQUESTED):
         return []
     msgs = await client.get_messages(entity, limit=1)
     _require_access()
-    if RUN_ACTIVE and (PAUSED or STOP_REQUESTED):
+    if RUN_ACTIVE and (STOP_REQUESTED):
         return []
     before = msgs[0].id if msgs else 0
     await client.send_message(entity, text)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if RUN_ACTIVE and (PAUSED or STOP_REQUESTED):
+        if RUN_ACTIVE and (STOP_REQUESTED):
             return []
         msgs = await client.get_messages(entity, limit=5)
         new = [m for m in msgs if getattr(m, "id", 0) > before and not getattr(m, "out", False)
@@ -920,7 +917,7 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     remaining = [label for label in remaining if _account_label_key(label) not in FLAGGED_ACCOUNTS]
     account = (random.choice(remaining) if RUN_ACTIVE else remaining[0]) if remaining else ""
     step3 = []
-    if account and not (PAUSED or STOP_REQUESTED):
+    if account and not (STOP_REQUESTED):
         SELECTED_ACCOUNT = profiles.get(_account_label_key(account)) or _account_key_for(domain, account)
         step3 = await send_and_wait(client, entity, account, timeout, interval)
     return (step1, step2, step3), account, candidates
@@ -1179,7 +1176,7 @@ def networks_state(domains=None) -> str:
 def _status_detail_lines(connected: list[str]) -> list[str]:
     """Lignes de détail du statut : écoute/mode, progression éventuelle, aide auth."""
     mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
-    state = "En pause" if PAUSED else "Écoute active"
+    state = "Écoute active"
     lines = [f"{state} · {mode}"]
     if TASK_TYPES == frozenset({"follow"}):
         lines.append("Tâches : Follow seulement")
@@ -1323,11 +1320,12 @@ async def _automation_loop(controller: int) -> None:
     """Boucle précise : RUN_TARGET tâches exactement, ou sans limite si RUN_TARGET vaut 0."""
     from telethon.errors import FloodWaitError
 
-    global RUN_ACTIVE, PAUSED, AUTOMATION_TASK, SELECTED_ACCOUNT, RUN_BROWSER
+    global RUN_ACTIVE, STOP_REQUESTED, AUTOMATION_TASK, SELECTED_ACCOUNT, RUN_BROWSER
     tried: set[str] = set()
     continuation = []
     last_account, last_candidates = "", []
     reason = "Aucune nouvelle tâche reçue chez le distributeur."
+    safety_reason = None
     cancelled = False
     try:
         entity = DISTRIBUTOR_ENTITY or DISTRIBUTOR_ID
@@ -1344,8 +1342,6 @@ async def _automation_loop(controller: int) -> None:
         FLAGGED_ACCOUNTS.clear()
         AUTO_FIX_SENT.clear()
         while RUN_ACTIVE and not STOP_REQUESTED and (not RUN_TARGET or RUN_DONE < RUN_TARGET):
-            while PAUSED and RUN_ACTIVE and not STOP_REQUESTED:
-                await asyncio.sleep(0.5)
             if STOP_REQUESTED or not RUN_ACTIVE:
                 break
             _require_access()
@@ -1357,8 +1353,8 @@ async def _automation_loop(controller: int) -> None:
                     (_, prompts, steps), chosen, candidates = await _navigate(
                         CLIENT, entity, NETWORK, 20, 1, tried, profiles=profiles, previous_candidates=last_candidates)
                 except UnresolvedFollow as error:
-                    PAUSED = True
-                    reason = str(error)
+                    STOP_REQUESTED = True
+                    safety_reason = str(error)
                     return
                 except FloodWaitError as error:
                     SELECTED_ACCOUNT = None
@@ -1372,6 +1368,8 @@ async def _automation_loop(controller: int) -> None:
                     log.warning("Demande de tâche suivante impossible (%s)", type(error).__name__)
                     await asyncio.sleep(2)
                     continue
+            if STOP_REQUESTED or not RUN_ACTIVE:
+                break
             if domain == "instagram.com" and not candidates and any(_is_account_prompt(msg) for msg in prompts):
                 reason = ("Aucun pseudo Instagram du compagnon ne correspond à la liste de SMM Kingdom. "
                           "Vérifie que le compte connecté sur cet appareil y est enregistré.")
@@ -1394,8 +1392,8 @@ async def _automation_loop(controller: int) -> None:
                 if result is None:
                     continue
                 if result == "failed":
-                    PAUSED = True
-                    reason = "La tâche n’a pas été validée. Vérifie le dernier rapport et la conversation SMM Kingdom."
+                    STOP_REQUESTED = True
+                    safety_reason = "La tâche n’a pas été validée. Vérifie le dernier rapport et la conversation SMM Kingdom."
                     return
                 if STOP_REQUESTED or (RUN_TARGET and RUN_DONE >= RUN_TARGET):
                     break
@@ -1403,12 +1401,12 @@ async def _automation_loop(controller: int) -> None:
                     replies = await _task_replies(entity, step.id, before_step if result == "proof" else None)
                 except Exception as error:
                     log.warning("Réponse de SMM Kingdom indisponible (%s)", type(error).__name__)
-                    PAUSED = True
-                    reason = "Impossible de lire la réponse de SMM Kingdom après la dernière tâche."
+                    STOP_REQUESTED = True
+                    safety_reason = "Impossible de lire la réponse de SMM Kingdom après la dernière tâche."
                     return
                 if replies is None and result == "proof" and RUN_DONE == before_step:
-                    PAUSED = True
-                    reason = "SMM Kingdom n’a pas confirmé la capture du Follow dans le délai prévu."
+                    STOP_REQUESTED = True
+                    safety_reason = "SMM Kingdom n’a pas confirmé la capture du Follow dans le délai prévu."
                     return
                 continuation = replies or []
                 if not continuation:
@@ -1431,31 +1429,36 @@ async def _automation_loop(controller: int) -> None:
         cancelled = True
         raise
     finally:
+        stopped = STOP_REQUESTED
         if RUN_BROWSER is not None:
             await RUN_BROWSER.close()
             RUN_BROWSER = None
         RUN_ACTIVE = False
-        AUTOMATION_TASK = None
         SELECTED_ACCOUNT = None
-        if RUN_TARGET and RUN_DONE >= RUN_TARGET:
-            PAUSED = True
-            reason = "Objectif atteint."
-        elif STOP_REQUESTED:
-            reason = "Arrêt demandé."
-        if not cancelled:
-            log.info("Automatisation terminée : %s", reason)
-        final = automation_summary(RUN_COUNTS, RUN_TARGET, reason)
         if CLIENT is not None and not cancelled:
             # Le bot construit le clavier du bilan avec le dernier état reçu.
             await _send_state_sync(controller)
-            try:
-                await _send_controller_notice(CLIENT, controller, final)
-            except Exception as error:
-                log.warning("Bilan d'automatisation non envoyé (%s)", type(error).__name__)
+        if not cancelled:
+            if RUN_TARGET and RUN_DONE >= RUN_TARGET:
+                reason = "Objectif atteint."
+            elif safety_reason:
+                reason = safety_reason
+            elif stopped or STOP_REQUESTED:
+                reason = "Arrêt demandé."
+            log.info("Automatisation terminée : %s", reason)
+            final = automation_summary(RUN_COUNTS, RUN_TARGET, reason)
+            if CLIENT is not None:
+                try:
+                    await _send_controller_notice(CLIENT, controller, final)
+                except Exception as error:
+                    log.warning("Bilan d'automatisation non envoyé (%s)", type(error).__name__)
+        # Libérer seulement après les await : sinon un « start » pendant le bilan
+        # lancerait une seconde boucle alors que celle-ci n’est pas terminée.
+        AUTOMATION_TASK = None
 
 
 async def control(text: str, controller: int) -> None:
-    global PAUSED, RUN_TARGET, RUN_DONE, RUN_ACTIVE, STOP_REQUESTED, AUTOMATION_TASK, TASK_TYPES
+    global RUN_TARGET, RUN_DONE, RUN_ACTIVE, STOP_REQUESTED, AUTOMATION_TASK, TASK_TYPES
     global SHUTDOWN_TASK, SELECTED_ACCOUNT
     _require_access()
     if SHUTDOWN_TASK is not None:
@@ -1505,7 +1508,6 @@ async def control(text: str, controller: int) -> None:
             SELECTED_ACCOUNT = None
             RUN_ACTIVE = True
             STOP_REQUESTED = False
-            PAUSED = False
             AUTOMATION_TASK = asyncio.create_task(_automation_loop(controller))
             reply = ("▶ Automatisation commencée : sans objectif, elle tournera jusqu'à ton arrêt."
                      if not count else
@@ -1523,25 +1525,21 @@ async def control(text: str, controller: int) -> None:
     if not action:
         return
     if action in ("disconnect", "removeaccount"):
-        PAUSED = STOP_REQUESTED = True
+        STOP_REQUESTED = True
         # Telethon annule ce gestionnaire pendant disconnect().
         SHUTDOWN_TASK = asyncio.create_task(
             _shutdown_companion(controller, remove_session=action == "removeaccount"))
         await asyncio.shield(SHUTDOWN_TASK)
         return
-    if action in ("pause", "resume"):
-        PAUSED = action == "pause"
-        if not PAUSED and not RUN_ACTIVE:
-            STOP_REQUESTED = False
     if action == "stop":
-        if RUN_ACTIVE:
-            PAUSED = STOP_REQUESTED = True
+        if RUN_ACTIVE or (AUTOMATION_TASK is not None and not AUTOMATION_TASK.done()):
+            STOP_REQUESTED = True
             return  # La boucle envoie le bilan avec le nombre définitif de tâches.
         await _send_state_sync(controller)
         await _send_controller_notice(CLIENT, controller, "Aucune automatisation en cours.")
         return
     mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
-    state = "En pause" if PAUSED else "Écoute active"
+    state = "Écoute active"
     connected = None
     if action == "status":
         connected = connected_accounts()
@@ -1558,14 +1556,12 @@ async def control(text: str, controller: int) -> None:
                   f"Commentaire : {counts.get('comment', 0)} · Visite : {counts.get('visit', 0)}")
     elif action == "settings":
         reply += f"\nNavigation automatique : {'oui' if AUTO_NAVIGATE else 'non'}\nRéglages dans le fichier .env local."
-    elif action == "pause":
-        reply += "\nLes nouveaux messages sont ignorés. Une action déjà lancée peut se terminer."
     await _send_state_sync(controller, connected=connected)
     await _send_controller_notice(CLIENT, controller, reply)
 
 
 async def listen(entity) -> None:
-    global ACCESS, DISTRIBUTOR_ID, CONTROLLER_ID, DISTRIBUTOR_ENTITY, PAUSED, STOP_REQUESTED, RUN_ACTIVE
+    global ACCESS, DISTRIBUTOR_ID, CONTROLLER_ID, DISTRIBUTOR_ENTITY, STOP_REQUESTED, RUN_ACTIVE
     from telethon import events
 
     try:
@@ -1578,7 +1574,7 @@ async def listen(entity) -> None:
     CONTROLLER_ID = peer.id
     DISTRIBUTOR_ID = entity.id
     DISTRIBUTOR_ENTITY = entity
-    PAUSED = STOP_REQUESTED = False
+    STOP_REQUESTED = False
     handlers = set()
 
     @CLIENT.on(events.NewMessage(chats=peer, from_users=peer, incoming=True, forwards=False))
@@ -1612,7 +1608,7 @@ async def listen(entity) -> None:
         await session
     finally:
         # Les tâches créées hors des gestionnaires Telethon survivent à sa déconnexion.
-        PAUSED = STOP_REQUESTED = True
+        STOP_REQUESTED = True
         RUN_ACTIVE = False
         ACCESS = None
         access.deadline = 0
@@ -1655,7 +1651,7 @@ async def _run_session(entity, access: CompanionAccess, handlers: set) -> None:
             print("⏰ Aucune réponse du distributeur dans le délai imparti.")
         return
 
-    log.info("Compagnon connecté. Envoie /start à @DemondraBot.")
+    log.info("Compagnon connecté (%s). Envoie /start à @DemondraBot.", BASE)
     await _send_state_sync(access.peer.id)
 
     @CLIENT.on(events.NewMessage(chats=entity, incoming=True))

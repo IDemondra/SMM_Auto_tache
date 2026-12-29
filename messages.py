@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 SMM_ACTIONS = {"status": "📊 Mon statut", "start": "▶ Commencer l'automatisation",
-               "stop": "⏹ Arrêter l'automatisation", "pause": "⏸ Pause SMM", "resume": "▶ Reprendre SMM",
+               "stop": "⏹ Arrêter l'automatisation",
                "stats": "📈 Mes statistiques", "settings": "⚙️ Mes paramètres",
                "disconnect": "🔌 Arrêter la connexion locale",
                "removeaccount": "🗑 Retirer mon compte local"}
