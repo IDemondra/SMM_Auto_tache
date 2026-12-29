@@ -16,10 +16,12 @@ Lancement : python -m smm   (connexion interactive la 1re fois, en local)
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import os
 import random
 import re
+import secrets
 import sqlite3
 import sys
 import time
@@ -35,6 +37,7 @@ from . import automation, comments
 from .access import REVOKED, CompanionAccess
 from .config import configure_console, load_config, load_env
 from .messages import (
+    SMM_ACCESS_PREFIX,
     SMM_ACTIONS,
     SMM_TASK_TYPES,
     SMM_AUTH_NETWORKS,
@@ -85,6 +88,8 @@ RUN_ACTIVE = False
 STOP_REQUESTED = False
 AUTOMATION_TASK = None
 RUN_BROWSER: automation.TaskBrowser | None = None
+POLL_INTERVAL = 2.0  # Espacement minimal entre deux lectures d'historique ; relevé après un ralentissement Telegram.
+LAST_HISTORY_CALL = 0.0
 SHUTDOWN_TASK: asyncio.Task[bool] | None = None
 DISTRIBUTOR_ENTITY = None
 SELECTED_ACCOUNT = None  # profil choisi chez le distributeur pour les tâches suivantes
@@ -669,6 +674,54 @@ async def on_message(msg, account=None) -> TaskResult | None:
                         return result
 
 
+def _note_flood_wait(seconds) -> None:
+    global POLL_INTERVAL
+    POLL_INTERVAL = min(5.0, max(POLL_INTERVAL * 1.5, float(seconds or 0) / 2))
+
+
+def _note_poll_duration(elapsed: float) -> None:
+    global POLL_INTERVAL
+    if elapsed >= 2.5:
+        _note_flood_wait(elapsed)
+    else:
+        POLL_INTERVAL = max(1.0, POLL_INTERVAL * 0.9)
+
+
+async def _sleep_poll(seconds: float) -> None:
+    remaining = max(0.0, float(seconds))
+    while remaining > 0 and not STOP_REQUESTED:
+        step = min(0.5, remaining)
+        await asyncio.sleep(step)
+        remaining -= step
+
+
+async def _history_messages(client, entity, limit):
+    """Lecture d'historique espacée et adaptée si Telegram impose une attente."""
+    global LAST_HISTORY_CALL
+    from telethon.errors import FloodWaitError
+
+    while True:
+        if LAST_HISTORY_CALL and POLL_INTERVAL > 1.0:
+            wait = POLL_INTERVAL - (time.monotonic() - LAST_HISTORY_CALL)
+            if wait > 0:
+                await _sleep_poll(wait)
+        started = time.monotonic()
+        LAST_HISTORY_CALL = started
+        try:
+            messages = await client.get_messages(entity, limit=limit)
+        except FloodWaitError as error:
+            LAST_HISTORY_CALL = time.monotonic()
+            _note_flood_wait(error.seconds)
+            await _sleep_poll(max(1.0, float(error.seconds)))
+            if STOP_REQUESTED:
+                raise
+            continue
+        finished = time.monotonic()
+        _note_poll_duration(finished - started)
+        LAST_HISTORY_CALL = finished
+        return messages
+
+
 async def send_and_wait(client, entity, text: str, timeout: float = 20, interval: float = 2) -> list:
     """Envoie un texte (= clic sur un bouton de réponse) et attend la réponse."""
     _require_access()
@@ -676,7 +729,7 @@ async def send_and_wait(client, entity, text: str, timeout: float = 20, interval
         raise RuntimeError("Envoi bloqué en lecture seule.")
     if RUN_ACTIVE and (STOP_REQUESTED):
         return []
-    msgs = await client.get_messages(entity, limit=1)
+    msgs = await _history_messages(client, entity, 1)
     _require_access()
     if RUN_ACTIVE and (STOP_REQUESTED):
         return []
@@ -686,7 +739,7 @@ async def send_and_wait(client, entity, text: str, timeout: float = 20, interval
     while time.monotonic() < deadline:
         if RUN_ACTIVE and (STOP_REQUESTED):
             return []
-        msgs = await client.get_messages(entity, limit=5)
+        msgs = await _history_messages(client, entity, 5)
         new = [m for m in msgs if getattr(m, "id", 0) > before and not getattr(m, "out", False)
                and not _COMPLETION_RECEIPT_RE.match(comments.message_text(m))]
         if new:
@@ -694,7 +747,7 @@ async def send_and_wait(client, entity, text: str, timeout: float = 20, interval
                                   and not getattr(m, "buttons", None) for m in new):
                 raise UnresolvedFollow("SMM Kingdom a répondu par une image seule. Vérifie la conversation.")
             return list(reversed(new))
-        await asyncio.sleep(interval)
+        await _sleep_poll(POLL_INTERVAL if POLL_INTERVAL > 1.0 else float(interval))
     return []
 
 
@@ -886,7 +939,7 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     domain = _network_domain(network)
     if profiles is None:
         profiles = await _rotation_profiles(domain)
-    recent = await client.get_messages(entity, limit=12)
+    recent = await _history_messages(client, entity, 12)
     await _process_flagged(recent)
     if RUN_ACTIVE and domain == "instagram.com" and "follow" in TASK_TYPES:
         pending = _resume_follow(recent, profiles)
@@ -1011,10 +1064,37 @@ async def resolve_controller(client, distributor_id: int):
     return peer
 
 
+async def _send_companion_payload(client, controller: int, text: str) -> None:
+    """Protocole compagnon -> bot en arrière-plan (requêtes inline, aucun message dans le chat).
+
+    Repli visible uniquement si le bot ne confirme pas la réception : les anciens bots
+    continuent ainsi de recevoir la synchro et les rapports.
+    """
+    session = secrets.token_hex(6)
+    encoded = base64.urlsafe_b64encode(str(text).encode()).decode().rstrip("=")
+    pieces = [encoded[start:start + 180] for start in range(0, len(encoded), 180)] or [""]
+    try:
+        for index, piece in enumerate(pieces):
+            query = f"{SMM_ACCESS_PREFIX}x:{session}:{index}:{len(pieces)}:{piece}"
+            if len(query) > 256:
+                raise ValueError("Requête inline trop longue")
+            results = await asyncio.wait_for(
+                client.inline_query(controller, query, entity=controller), timeout=10)
+            answer = getattr(getattr(results[0], "result", None), "id", "") if results else ""
+            if answer != f"{session}:{index}:ok":
+                raise RuntimeError("Accusé de réception du bot absent")
+    except Exception:
+        # Le Markdown de Telethon supprimerait les doubles tirets bas des pseudos dans le JSON.
+        try:
+            await client.send_message(controller, text, parse_mode=None)
+        except TypeError:
+            await client.send_message(controller, text)
+
+
 async def _send_controller_notice(client, controller: int, text: str) -> None:
     """Enveloppe les réponses pour que DemondraBot les affiche comme ses messages."""
     if SHUTDOWN_TASK is None:
-        await client.send_message(controller, SMM_REPORT_PREFIX + text, parse_mode=None)
+        await _send_companion_payload(client, controller, SMM_REPORT_PREFIX + text)
 
 
 async def _shutdown_companion(controller: int, *, remove_session: bool) -> bool:
@@ -1023,8 +1103,8 @@ async def _shutdown_companion(controller: int, *, remove_session: bool) -> bool:
         reply = ("🗑 Le compagnon s’arrête pour retirer le compte local.\n"
                  "Attends la confirmation dans le terminal, puis relance python -m smm pour te connecter.")
     try:
-        await CLIENT.send_message(controller, SMM_OFFLINE_PREFIX)
-        await CLIENT.send_message(controller, SMM_REPORT_PREFIX + reply)
+        await _send_companion_payload(CLIENT, controller, SMM_OFFLINE_PREFIX)
+        await _send_companion_payload(CLIENT, controller, SMM_REPORT_PREFIX + reply)
     except Exception as error:
         log.warning("Arrêt du compagnon non signalé (%s)", type(error).__name__)
     finally:
@@ -1074,7 +1154,12 @@ async def main(base: Path | None = None, *, legacy: bool = False) -> None:
     SHUTDOWN_TASK = None
     DB_PATH = BASE / "smm_tasks.db"
     configure_console()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    console = logging.StreamHandler()
+    console.addFilter(lambda record: not (
+        record.name == "telethon.client.users" and record.levelno == logging.INFO
+        and re.fullmatch(r"Sleeping (?:early )?for .+ flood wait", record.getMessage())
+    ))
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=[console])
     logging.getLogger("httpx").setLevel(logging.WARNING)
     CFG = load_settings(BASE, legacy=legacy)
     if "--login" in sys.argv:
@@ -1230,8 +1315,7 @@ async def _send_state_sync(controller: int, *, state=None) -> None:
     try:
         rows, detail = state if state is not None else _companion_state()
         payload = companion_state_payload(rows, detail, running=RUN_ACTIVE and not STOP_REQUESTED)
-        # Le Markdown de Telethon supprimerait les doubles tirets bas des pseudos dans le JSON.
-        await CLIENT.send_message(controller, payload, parse_mode=None)
+        await _send_companion_payload(CLIENT, controller, payload)
     except Exception as error:
         log.warning("Synchro d'état du compagnon impossible (%s)", type(error).__name__)
 
@@ -1343,7 +1427,7 @@ async def _task_replies(entity, after: int, before_proof: int | None) -> list | 
     no_tasks = False
     while not STOP_REQUESTED and (not RUN_TARGET or RUN_DONE < RUN_TARGET) \
             and time.monotonic() < deadline:
-        recent = await CLIENT.get_messages(entity, limit=12)
+        recent = await _history_messages(CLIENT, entity, 12)
         for msg in reversed(recent):
             if getattr(msg, "out", False) or msg.id <= after:
                 continue
@@ -1356,7 +1440,7 @@ async def _task_replies(entity, after: int, before_proof: int | None) -> list | 
         if (tasks or no_tasks) and (before_proof is None or RUN_DONE > before_proof):
             return tasks
         if not RUN_TARGET or RUN_DONE < RUN_TARGET:
-            await asyncio.sleep(1)
+            await _sleep_poll(POLL_INTERVAL)
     return [] if STOP_REQUESTED or (RUN_TARGET and RUN_DONE >= RUN_TARGET) else None
 
 
@@ -1406,6 +1490,7 @@ async def _automation_loop(controller: int) -> None:
                     return
                 except FloodWaitError as error:
                     SELECTED_ACCOUNT = None
+                    _note_flood_wait(error.seconds)
                     log.info("Telegram demande une attente de %s s.", error.seconds)
                     await _wait_while_running(max(1, error.seconds))
                     continue
@@ -1470,7 +1555,7 @@ async def _automation_loop(controller: int) -> None:
                 await _wait_while_running(delay)
                 tried.clear()
             elif not chosen:
-                await asyncio.sleep(1)
+                await _sleep_poll(max(1.0, POLL_INTERVAL))
     except asyncio.CancelledError:
         cancelled = True
         raise
