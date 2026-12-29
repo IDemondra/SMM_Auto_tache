@@ -126,7 +126,7 @@ Ensuite, pour `@bob`, lance cette commande et répète les trois étapes :
 python -m smm --login instagram.com:bob
 ```
 
-Pour chaque nouveau pseudo, SMM ajoute automatiquement une entrée dans `config.json` et utilise un dossier de session distinct, par exemple `sessions/instagram-alice/` et `sessions/instagram-bob/`. Relancer la commande avec le même pseudo rouvre son profil. Pour un troisième compte, répète la commande avec son pseudo. Laisse `SMM_ACCOUNT_USERNAME` vide pour que le compagnon puisse utiliser plusieurs profils.
+Pour chaque nouveau pseudo connecté, SMM ajoute automatiquement une entrée dans `config.json` et utilise un dossier de session distinct, par exemple `sessions/instagram-alice/` et `sessions/instagram-bob/`. Tant qu’aucune session n’est confirmée, le nouveau profil n’est pas enregistré dans `config.json` (`config.example.json` reste un modèle inchangé). Relancer la commande avec le même pseudo rouvre son profil. Pour un troisième compte, répète la commande avec son pseudo. Laisse `SMM_ACCOUNT_USERNAME` vide pour que le compagnon puisse utiliser plusieurs profils.
 
 #### 7. Lancer le compagnon sur Android
 
@@ -208,7 +208,7 @@ En lançant l’automatisation, le compagnon relève les pseudos des comptes con
 
 Dans **🔐 Authentification**, les comptes connectés apparaissent un par ligne, comme dans **📊 Mon statut**. Si un compte doit être reconnecté, touche le bouton qui porte son pseudo.
 
-Tu peux ajouter des comptes Instagram sans limite, même quand tous les comptes sont connectés. Utilise **➕ Ajouter un compte Instagram** ou `python -m smm --login instagram.com:<pseudo>` dans le terminal. Le compagnon crée le profil (dossier `sessions/instagram-<pseudo>` et entrée dans `config.json`) et l’utilise ensuite dans la rotation. Connecte chaque compte une fois dans sa fenêtre. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon.
+Tu peux ajouter des comptes Instagram sans limite, même quand tous les comptes sont connectés. Utilise **➕ Ajouter un compte Instagram** ou `python -m smm --login instagram.com:<pseudo>` dans le terminal. Le compagnon prépare un dossier de session distinct, puis ajoute l’entrée dans `config.json` seulement après la première connexion confirmée ; si la fenêtre est fermée ou expire sans session, aucun nouveau profil n’est enregistré. Le compte connecté est ensuite utilisé dans la rotation. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon.
 
 À chaque tour, le compagnon mélange les comptes disponibles et les essaie une fois chacun. Si SMM Kingdom annonce qu’un compte est en vérification 🟡 ou sans tâche, il passe au suivant.
 

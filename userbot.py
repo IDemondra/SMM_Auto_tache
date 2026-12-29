@@ -1249,7 +1249,7 @@ AUTH_MESSAGES = {
 }
 
 
-async def _run_auth(prof: dict, label: str, controller: int) -> None:
+async def _run_auth(prof: dict, label: str, controller: int, created: bool = False) -> None:
     domain = prof["domain"]
     key = automation.profile_key(prof)
     try:
@@ -1261,6 +1261,8 @@ async def _run_auth(prof: dict, label: str, controller: int) -> None:
         outcome = "error"
     if outcome == "ok":
         detected = await automation.rename_generic_instagram_profile(prof, cfg=CFG, base=BASE)
+        if created:
+            automation.save_instagram_profile(prof, cfg=CFG, base=BASE)
         if detected:
             key = automation.profile_key(prof)
             label = f"Instagram @{detected}" if domain == "instagram.com" else label
@@ -1281,9 +1283,14 @@ async def start_auth(domain: str, label: str, controller: int, account=None) -> 
     """Connexion manuelle sur CET appareil, déclenchée uniquement par le bot vérifié."""
     global AUTH_TASK
     prof = automation.find_login_profile(domain, CFG, account=account)
+    created = False
     if not prof and domain == "instagram.com" and account:
         try:
-            prof = automation.ensure_instagram_profile(account, cfg=CFG, base=BASE)
+            prof = automation.ensure_instagram_profile(account, cfg=CFG, base=BASE, persist=False)
+            created = True
+            if automation.profile_session_cookie_names(prof, BASE):
+                automation.save_instagram_profile(prof, cfg=CFG, base=BASE)
+                created = False
         except Exception as error:
             log.warning("Création du profil Instagram impossible (%s)", type(error).__name__)
     if not prof:
@@ -1320,7 +1327,7 @@ async def start_auth(domain: str, label: str, controller: int, account=None) -> 
         AUTH_TASK = None
     _require_access()
     if SHUTDOWN_TASK is None:
-        AUTH_TASK = asyncio.create_task(_run_auth(prof, label, controller))
+        AUTH_TASK = asyncio.create_task(_run_auth(prof, label, controller, created=created))
 
 
 async def _task_replies(entity, after: int, before_proof: int | None) -> list | None:
