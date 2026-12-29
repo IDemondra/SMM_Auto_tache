@@ -12,7 +12,7 @@ import sys
 import time
 from contextlib import AsyncExitStack, asynccontextmanager, closing
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 from . import comments
 
@@ -25,6 +25,28 @@ log = logging.getLogger("bot")
 
 def _clean_url(url: str) -> str:
     return url.strip().rstrip(').,;!?>]\"\'…')
+
+
+def _task_url_key(url: str) -> str:
+    """Clé de déduplication d'un lien de tâche : même post/profil sous des formes différentes = même clé."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    elif host.startswith("m."):
+        host = host[2:]
+    path = parsed.path or "/"
+    if host == "instagram.com":
+        post = re.fullmatch(r"/(?:p|reel|tv)/([^/]+)/?", path)
+        if post:
+            return f"instagram.com/post/{post.group(1)}"
+        profile = path.strip("/")
+        if "/" not in profile and re.fullmatch(r"[A-Za-z0-9_.]{1,30}", profile):
+            return f"instagram.com/profile/{profile.lower()}"
+    path = path.rstrip("/") or "/"
+    query = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+             if not k.lower().startswith("utm_") and k.lower() not in ("igsh", "igshid", "fbclid", "gclid")]
+    return f"{host}{path}" + (f"?{urlencode(sorted(query))}" if query else "")
 
 
 def web_host(url: str, *, secure: bool = False) -> str:

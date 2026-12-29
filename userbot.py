@@ -185,9 +185,12 @@ def extract_task_urls(msg) -> list:
             urls.append(u)
     urls += automation.URL_RE.findall(text)
     seen: list = []
+    keys: set[str] = set()
     for u in urls:
         u = automation._clean_url(u)
-        if automation.login_profile_for(u, CFG) and u not in seen:
+        key = automation._task_url_key(u)
+        if automation.login_profile_for(u, CFG) and key not in keys:
+            keys.add(key)
             seen.append(u)
     return seen
 
