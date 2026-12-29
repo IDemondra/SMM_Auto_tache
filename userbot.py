@@ -297,14 +297,16 @@ async def _recapture_follow(key, run) -> str:
     task["verify_follow"] = True
     log.info("Capture du Follow manquante : nouvelle vérification sans clic.")
     await asyncio.wait_for(execute_task(task), timeout=float(CFG.get("task_timeout_seconds", 180)))
-    if (not RUN_ACTIVE or run is not AUTOMATION_TASK or not task.get("screenshot")
-            or not Path(task["screenshot"]).is_file() or task.get("requested") or task.get("skip_reason")
-            or key != LAST_TASK or account != SELECTED_ACCOUNT or PAUSED or STOP_REQUESTED):
+    if (task.get("skip_reason") or task.get("requested") or not task.get("screenshot")
+            or not Path(task["screenshot"]).is_file()):
+        raise automation.UnconfirmedClick("Abonnement non confirmé sur le profil demandé.")
+    if (not RUN_ACTIVE or run is not AUTOMATION_TASK or key != LAST_TASK
+            or account != SELECTED_ACCOUNT or PAUSED or STOP_REQUESTED):
         raise RuntimeError("Impossible de confirmer l’abonnement et de reprendre la capture.")
     return task["screenshot"]
 
 
-async def _send_proof(msg, *, key=None) -> bool:
+async def _send_proof(msg, *, key=None) -> bool | str:
     _require_access()
     if DRY_RUN or CLIENT is None:
         return False
@@ -335,6 +337,10 @@ async def _send_proof(msg, *, key=None) -> bool:
         _close_pending_follow(key[1])  # après un envoi incertain, ne pas renvoyer au redémarrage
         COMPLETE_PENDING[key] = (time.monotonic() + 120, run)
         await CLIENT.send_file(DISTRIBUTOR_ID, shot)
+    except automation.UnconfirmedClick:
+        COMPLETE_PENDING.pop(key, None)
+        log.info("Follow non confirmé : preuve abandonnée en Skip (%s)", key[2])
+        return "skip"
     except Exception as error:
         COMPLETE_PENDING.pop(key, None)
         log.warning("Preuve non transmise (%s)", type(error).__name__)
@@ -410,7 +416,8 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         key = (DISTRIBUTOR_ID, msg.id, url)
         PENDING_PROOF[key] = (shot, time.monotonic() + 600, AUTOMATION_TASK)
         if _FOLLOW_ACTION_RE.search(_message_text(msg)):
-            return "proof" if await _send_proof(msg, key=key) else "failed"
+            sent = await _send_proof(msg, key=key)
+            return "proof" if sent is True else "skip" if sent == "skip" else "failed"
 
     index = None if follow else _button_index(msg, COMPLETE_WORDS)
     if index is None:

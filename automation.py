@@ -933,7 +933,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     button, label = await _action_button(page, labels, profile_username=target)
                     if (button is None or label not in _FOLLOWED or _instagram_target(page.url, action) != target
                             or login_profile_for(page.url, cfg, account=account) is not prof):
-                        raise RuntimeError("Abonnement non confirmé sur le profil demandé. Vérifie le Follow.")
+                        task["skip_reason"] = "Abonnement non confirmé sur le profil demandé."
+                        return
                 elif comment_text is not None:
                     await comments.publish(page, task["url"], comment_text, db=comment_db,
                                            profile=profile_key(prof), allowed=task["comment_allowed"])
@@ -956,7 +957,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         if result in _REQUESTED:
                             task["requested"] = True
                 completed = True
-            except (MissingActionButton, UnconfirmedClick, comments.CommentUnavailable) as error:
+            except (MissingActionButton, UnconfirmedClick, comments.CommentUnavailable,
+                    comments.CommentUnconfirmed) as error:
                 if not can_skip:
                     raise
                 task["skip_reason"] = str(error)

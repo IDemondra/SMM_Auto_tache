@@ -28,6 +28,10 @@ class CommentUnavailable(RuntimeError):
     """L’éditeur ou le bouton manque avant toute tentative de publication."""
 
 
+class CommentUnconfirmed(RuntimeError):
+    """Le commentaire a été soumis mais sa présence n’a pas pu être confirmée."""
+
+
 def message_text(message) -> str:
     return getattr(message, "raw_text", None) or getattr(message, "text", None) or ""
 
@@ -155,6 +159,6 @@ async def publish(page, url: str, text: str, *, db, profile: str, allowed) -> No
         await page.reload(wait_until="domcontentloaded", timeout=15000)
         await visible_comment.first.wait_for(state="visible", timeout=10000)
     except PlaywrightError as error:
-        raise RuntimeError("Commentaire non confirmé. Vérifie la publication avant de continuer.") from error
+        raise CommentUnconfirmed("Commentaire non confirmé après le clic.") from error
     if post_id(page.url) != media:
-        raise RuntimeError("Impossible de confirmer le commentaire sur la publication d’origine.")
+        raise CommentUnconfirmed("Impossible de confirmer le commentaire sur la publication d’origine.")
