@@ -1675,11 +1675,10 @@ async def control(text: str, controller: int) -> None:
         with closing(sqlite3.connect(DB_PATH)) as db:
             counts = dict(db.execute("SELECT action, COUNT(*) FROM seen WHERE key LIKE ? GROUP BY action",
                                      (prefix,)))
-        reply += (f"\nLiens enregistrés : {sum(counts.values())}\n"
+        total = sum(counts.get(action, 0) for action in ("like", "follow", "comment", "story"))
+        reply += (f"\nTâches effectuées : {total}\n"
                   f"Like : {counts.get('like', 0)} · Follow : {counts.get('follow', 0)} · "
-                  f"Commentaire : {counts.get('comment', 0)} · Visite : {counts.get('visit', 0)}")
-        if counts.get("story"):
-            reply += f" · Story : {counts['story']}"
+                  f"Commentaire : {counts.get('comment', 0)} · Story : {counts.get('story', 0)}")
     await _send_state_sync(controller, state=state)
     await _send_controller_notice(CLIENT, controller, reply)
 

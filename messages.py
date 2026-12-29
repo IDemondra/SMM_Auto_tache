@@ -76,8 +76,6 @@ def automation_summary(counts: dict[str, int], target: int, reason: str) -> str:
     total = sum(counts.values())
     progress = f"{total}/{target}" if target else str(total)
     labels = {"comment": "commentaire", "like": "like", "follow": "follow"}
-    if counts.get("visit"):
-        labels["visit"] = "visite"
     details = []
     for action, label in labels.items():
         count = counts.get(action, 0)
