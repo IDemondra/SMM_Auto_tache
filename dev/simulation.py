@@ -51,7 +51,7 @@ class FakeClient:
             self.messages.append(SimpleNamespace(
                 id=nid + 1, text="Choose social network :", out=False,
                 buttons=[[SimpleNamespace(text="Instagram", url=None, data=b"i")]]))
-        elif text.lower() in ("instagram", "tiktok"):
+        elif text.lower() == "instagram":
             self.messages.append(SimpleNamespace(
                 id=nid + 1, text="Choose your account :", out=False,
                 buttons=[[SimpleNamespace(text="compte_x", url=None, data=None)],
@@ -106,10 +106,10 @@ async def simulate():
     # Navigation auto : « Choose social network » -> envoi du réseau choisi
     smm.AUTO_NAVIGATE = True
     smm.DRY_RUN = True
-    await smm.on_message(FakeMsg(1, "Instagram :\nTikTok :\nChoose social network :"))
+    await smm.on_message(FakeMsg(1, "Instagram :\nChoose social network :"))
     assert smm.CLIENT.sent == []
     smm.DRY_RUN = False
-    await smm.on_message(FakeMsg(1, "Instagram :\nTikTok :\nChoose social network :"))
+    await smm.on_message(FakeMsg(1, "Instagram :\nChoose social network :"))
     assert smm.CLIENT.sent == [(424242, "Instagram")], smm.CLIENT.sent
     print("[OK] navigation automatique bloquée en lecture seule, active en mode réel simulé")
 
@@ -214,10 +214,9 @@ async def simulate():
     assert any("Ouverture de la fenêtre Instagram" in t for t in auth_replies), auth_replies
     assert any("Instagram connecté" in t for t in auth_replies), auth_replies
     assert any("Telegram : connecté" in t and "Instagram : connecté" in t
-               and "Facebook : non connecté" in t for t in auth_replies), auth_replies
+               for t in auth_replies), auth_replies
     assert smm.networks_state([]).splitlines() == [
-        "👤 Comptes connectés", "✅ Telegram : connecté", "❌ Facebook : non connecté",
-        "❌ Instagram : non connecté", "❌ TikTok : non connecté"]
+        "👤 Comptes connectés", "✅ Telegram : connecté", "❌ Instagram : non connecté"]
     ancien_cfg = smm.CFG
     smm.CFG = {"logins": [
         {"domain": "instagram.com", "account": "alice"},

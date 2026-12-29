@@ -19,7 +19,7 @@ SMM_TASK_TYPES = {
     "comment": frozenset({"comment"}),
     "all": frozenset({"follow", "like", "comment"}),
 }
-SMM_AUTH_NETWORKS = {"facebook.com": "Facebook", "instagram.com": "Instagram", "tiktok.com": "TikTok"}
+SMM_AUTH_NETWORKS = {"instagram.com": "Instagram"}
 SMM_AUTH_PREFIX = "DemondraBot · 🔐 Connecter "
 SMM_STATE_PREFIX = "DemondraBot · 🔐 Réseaux connectés : "  # ancien format, toujours reconnu
 SMM_OFFLINE_PREFIX = "🔌 Arrêt du compagnon"

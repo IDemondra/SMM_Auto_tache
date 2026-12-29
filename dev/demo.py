@@ -81,7 +81,7 @@ async def main():
         smm.DRY_RUN = True
         await say("📥 Smm Kingdom -> « Choose social network : »")
         await asyncio.sleep(1.0)
-        await smm.on_message(DemoMsg(1, "Instagram :\nTikTok :\nChoose social network :"))
+        await smm.on_message(DemoMsg(1, "Instagram :\nChoose social network :"))
         assert not smm.CLIENT.sent
         await say("🔒 Lecture seule : aucun envoi au distributeur.")
         await asyncio.sleep(1.5)
