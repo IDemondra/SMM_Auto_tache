@@ -37,12 +37,16 @@ def _task_url_key(url: str) -> str:
         host = host[2:]
     path = parsed.path or "/"
     if host == "instagram.com":
-        post = re.fullmatch(r"/(?:p|reel|tv)/([^/]+)/?", path)
+        post = re.search(r"/(?:p|reel|tv)/([^/]+)", path)
         if post:
             return f"instagram.com/post/{post.group(1)}"
-        profile = path.strip("/")
-        if "/" not in profile and re.fullmatch(r"[A-Za-z0-9_.]{1,30}", profile):
-            return f"instagram.com/profile/{profile.lower()}"
+        segments = [s for s in path.split("/") if s]
+        if segments:
+            profile = segments[0].lstrip("@")
+            if (re.fullmatch(r"[A-Za-z0-9_.]{1,30}", profile)
+                    and profile.casefold() not in ("p", "reel", "tv", "explore", "direct", "accounts",
+                                                   "stories", "reels", "notifications", "settings")):
+                return f"instagram.com/profile/{profile.lower()}"
     path = path.rstrip("/") or "/"
     query = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
              if not k.lower().startswith("utm_") and k.lower() not in ("igsh", "igshid", "fbclid", "gclid")]

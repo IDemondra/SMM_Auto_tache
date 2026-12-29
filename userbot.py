@@ -192,7 +192,21 @@ def extract_task_urls(msg) -> list:
         if automation.login_profile_for(u, CFG) and key not in keys:
             keys.add(key)
             seen.append(u)
-    return seen
+    return _single_task_url(seen, text)
+
+
+def _single_task_url(urls, text):
+    """Un seul lien à retenir quand le message mélange un post et un profil."""
+    if len(urls) <= 1:
+        return urls
+    if _FOLLOW_ACTION_RE.search(text or ""):
+        wanted = [u for u in urls if automation._task_url_key(u).startswith("instagram.com/profile/")]
+    elif comments.is_task(text or "") or re.search(
+            r"\b(like|j['’]aime)\b", automation.URL_RE.sub("", text or ""), re.I):
+        wanted = [u for u in urls if automation._task_url_key(u).startswith("instagram.com/post/")]
+    else:
+        return urls
+    return wanted if len(wanted) == 1 else urls
 
 
 def guess_action(text: str, url: str) -> str:
@@ -575,6 +589,7 @@ async def on_message(msg, account=None) -> TaskResult | None:
                         return
                     return await _skip_task(msg, action)
                 if RUN_ACTIVE and len(urls) != 1:
+                    log.error("Plusieurs liens dans la même tâche : %s", urls)
                     await report_owner("⚠️ [SMM] Plusieurs liens dans la même tâche : traitement manuel nécessaire.")
                     return "failed"
                 selected = account or _account_key_for(_domain_for_url(url))
