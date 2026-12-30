@@ -240,14 +240,19 @@ class AccountMenu:
             for number, prof in enumerate(automation.profiles_for_domain("instagram.com", runtime.CFG), 1)
         }
 
-    def report_status(self, key: str | None, status: str) -> None:
+    def report_status(self, key: str | None, status: str, label: str = "") -> None:
+        pseudo = label.strip().lstrip("@")
+        if status == "empty" and pseudo:
+            runtime.log.info("Profil instagram %s n'a aucune tâche disponible.", pseudo)
+            return
         reason = {
             "empty": "aucune tâche disponible chez SMM Kingdom",
             "review": "compte en vérification chez SMM Kingdom",
             "flagged": "compte signalé par SMM Kingdom",
         }.get(status)
         if reason:
-            runtime.log.info("%s ignoré pour ce tour, %s.", self._references.get(key, "Compte Instagram"), reason)
+            reference = f"Profil instagram {pseudo}" if pseudo else self._references.get(key, "Compte Instagram")
+            runtime.log.info("%s, %s.", reference, reason)
 
     def remember(self, labels: Iterable[str], profiles: dict[str, str]) -> None:
         self.offered = list(labels)

@@ -203,6 +203,7 @@ async def listen(entity) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
         runtime.PENDING_PROOF.clear()
         runtime.COMPLETE_PENDING.clear()
+        runtime.PROOF_BACK_SENT.clear()
         if runtime.SHUTDOWN_TASK is None:
             await access.close()
         runtime.CONTROLLER_ID = None

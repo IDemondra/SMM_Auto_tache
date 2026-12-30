@@ -149,6 +149,7 @@ SELECTED_ACCOUNT = None  # profil choisi chez le distributeur pour les tâches s
 FLAGGED_ACCOUNTS: set[str] = set()  # comptes signalés (story/Pending VIP) à ignorer dans la boucle
 AUTO_FIX_SENT: set[tuple[str, int]] = set()
 FLAGGED_REPORTED: set[tuple[str, int]] = set()  # warnings déjà rapportés au bot (anti-doublon d'historique)
+PROOF_BACK_SENT: set[tuple[int, int]] = set()  # ❌ preuve exigée sans capture : Back déjà envoyé pour ce message
 BLOCKED_ACCOUNTS: dict[str, str] = {}  # sessions Instagram à vérifier avant de rejoindre une prochaine rotation
 VALIDATE_WORDS = ("done", "check", "complete", "completed", "verify", "submit", "finish",
                   "terminé", "valider", "fait")
@@ -156,6 +157,7 @@ UPLOAD_WORDS = ("upload", "send", "screenshot", "capture", "envoyer", "upload sc
                 "send screenshot", "envoyer une capture")
 COMPLETE_WORDS = ("complet", "complete", "completed")  # bouton vert du distributeur après la preuve
 SKIP_WORDS = ("skip", "passer", "ignorer")
+BACK_WORDS = ("back", "retour")  # bouton de sortie du distributeur
 _FOLLOW_ACTION_RE = re.compile(r"\bAction\s*:\s*Follow the profile\b", re.I)
 _PROOF_SAVED_RE = re.compile(r"\bscreenshots? saved successfully\b", re.I)
 _PROOF_WORDS = re.compile(r"\b(screenshots?|captures?|proofs?|preuves?|скриншот[а-я]*)\b", re.I)

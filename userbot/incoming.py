@@ -18,7 +18,7 @@ from .accounts import (
 )
 from .delivery import _button_index, _require_access, _send_task_action, _skip_task
 from .parsing import extract_task_urls, guess_action, parse_reward
-from .proofs import _requests_proof, _send_proof
+from .proofs import _back_after_proof, _requests_proof, _send_proof
 from .storage import _discard_follow, _mark_validated, _pending_account, db_new_skip, db_new_task
 from .tasks import _comment_allowed, _count_executed_task, execute_and_validate
 
@@ -70,6 +70,12 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
             sent = await _send_proof(msg)
             if sent is not True:
                 return "failed"
+            return
+        if _requests_proof(msg, text) and not runtime.COMPLETE_PENDING:
+            # Like déjà validé : le distributeur exige une capture qu'on n'a pas gardée.
+            # Back le fait sortir de l'attente, sinon la tâche suivante reste bloquée.
+            # COMPLETE_PENDING non vide = preuve Follow déjà envoyée, ce ❌ est un doublon.
+            return await _back_after_proof(msg)
         return
     if not urls and runtime.COMPLETE_PENDING and runtime.CLIENT is not None:
         index = _button_index(msg, runtime.COMPLETE_WORDS)

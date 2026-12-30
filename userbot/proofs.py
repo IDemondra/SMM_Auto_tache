@@ -24,6 +24,31 @@ def _requests_proof(msg, text):
     return False
 
 
+async def _back_after_proof(msg) -> str | None:
+    """Preuve exigée alors qu'aucune capture n'attend (Like déjà validé) : Back débloque la tâche suivante."""
+    key = (runtime.DISTRIBUTOR_ID, getattr(msg, "id", None))
+    if key in runtime.PROOF_BACK_SENT:
+        return None
+    if len(runtime.PROOF_BACK_SENT) >= 100:
+        runtime.PROOF_BACK_SENT.clear()
+    runtime.PROOF_BACK_SENT.add(key)
+    try:
+        index = _button_index(msg, runtime.BACK_WORDS)
+        if index is not None:
+            await _send_task_action(msg.click, index)
+        elif runtime.CLIENT is not None:
+            await _send_task_action(runtime.CLIENT.send_message, runtime.DISTRIBUTOR_ID, "🔙Back")
+        else:
+            runtime.PROOF_BACK_SENT.discard(key)
+            return None
+    except Exception as error:
+        runtime.PROOF_BACK_SENT.discard(key)
+        runtime.log.warning("Back non envoyé après une demande de preuve (%s)", type(error).__name__)
+        return "failed"
+    runtime.log.info("Preuve exigée sans capture en attente : Back envoyé, reprise à la tâche suivante.")
+    return "next"
+
+
 async def _recapture_follow(key, run) -> str:
     account = _pending_account(key)
     if (not runtime.RUN_ACTIVE or run is not runtime.AUTOMATION_TASK or runtime.STOP_REQUESTED

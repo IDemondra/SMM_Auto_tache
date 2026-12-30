@@ -183,7 +183,7 @@ async def _automation_loop(controller: int) -> None:
                                     if (status := distributor_account_status(comments.message_text(msg), chosen))), None)
                 if unavailable:
                     key = profiles.get(_account_label_key(chosen))
-                    account_menu.report_status(key, unavailable)
+                    account_menu.report_status(key, unavailable, chosen)
                     if unavailable == "flagged":
                         await _process_flagged(steps)
                     steps = []
