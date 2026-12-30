@@ -1012,8 +1012,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 if page is not None and action != "comment" and comment_text is None and capture:
                     try:
                         screenshots.mkdir(exist_ok=True)
-                        shot = screenshots / f"{int(time.time())}_{os.urandom(8).hex()}.png"
-                        await page.screenshot(path=str(shot), timeout=5000)
+                        shot = screenshots / f"{int(time.time())}_{os.urandom(8).hex()}.jpg"
+                        await page.screenshot(path=str(shot), type="jpeg", quality=75, timeout=5000)
                         task["screenshot"] = str(shot)
                     except Exception as e:
                         log.warning("Capture impossible (%s)", type(e).__name__)

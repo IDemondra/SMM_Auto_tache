@@ -27,6 +27,7 @@ import sys
 import time
 from collections import Counter
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from itertools import chain
 from pathlib import Path
@@ -72,7 +73,7 @@ DEFAULT_DISTRIBUTOR_USERNAME = "SmmKingdomTasksBot"
 DEFAULT_TELEGRAM_API_ID = '39843208'
 DEFAULT_TELEGRAM_API_HASH = '8f641771f940507a828d34a087d92a9d'
 PENDING_PROOF: dict = {}  # (distributeur, message, URL) -> (capture, expiration, automatisation)
-COMPLETE_PENDING: dict = {}  # même clé -> (expiration, automatisation à créditer après confirmation)
+COMPLETE_PENDING: dict[tuple, _PendingConfirmation] = {}
 TASK_LOCK = asyncio.Lock()
 AUTH_TASK = None
 LAST_FINISHED = None
@@ -313,13 +314,13 @@ def _button_index(msg, allowed) -> int | None:
     return matches[0] if len(matches) == 1 else None
 
 
-async def _send_task_action(send, *args) -> None:
+async def _send_task_action(send, *args):
     """Borner l’envoi sans rejouer une action dont la réception est incertaine."""
     from telethon.errors import FloodWaitError
 
     timeout = automation.task_timeout(CFG)
     try:
-        await asyncio.wait_for(send(*args), timeout=timeout)
+        return await asyncio.wait_for(send(*args), timeout=timeout)
     except FloodWaitError as error:
         _note_flood_wait(error.seconds)
         await _wait_while_running(max(1, error.seconds))
@@ -390,6 +391,28 @@ async def _recapture_follow(key, run) -> str:
     return task["screenshot"]
 
 
+@dataclass
+class _PendingConfirmation:
+    shot: str
+    expires: float
+    run: asyncio.Task | None
+    upload_id: int | None = None
+    sent: bool = False
+    confirmed: bool = False
+
+    def cleanup(self) -> None:
+        # L’accusé peut arriver avant le retour de send_file.
+        if not (self.sent and self.confirmed):
+            return
+        path = Path(self.shot)
+        if path.parent != BASE / "screenshots" or path.suffix != ".jpg":
+            return
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as error:
+            log.warning("Capture confirmée mais non supprimée (%s)", type(error).__name__)
+
+
 async def _send_proof(msg, *, key=None) -> bool | str:
     _require_access()
     if DRY_RUN or CLIENT is None:
@@ -417,10 +440,13 @@ async def _send_proof(msg, *, key=None) -> bool | str:
         if index is not None:
             await _send_task_action(msg.click, index)
         _require_access()
-        # L’accusé peut arriver pendant que Telethon attend encore la fin de l’envoi.
         _close_pending_follow(key[1])  # après un envoi incertain, ne pas renvoyer au redémarrage
-        COMPLETE_PENDING[key] = (time.monotonic() + 120, run)
-        await _send_task_action(CLIENT.send_file, DISTRIBUTOR_ID, shot)
+        pending = _PendingConfirmation(shot, time.monotonic() + 120, run)
+        COMPLETE_PENDING[key] = pending
+        uploaded = await _send_task_action(CLIENT.send_file, DISTRIBUTOR_ID, shot)
+        pending.upload_id = getattr(uploaded, "id", None)
+        pending.sent = True
+        pending.cleanup()
     except automation.UnconfirmedClick:
         COMPLETE_PENDING.pop(key, None)
         log.info("Abonnement non confirmé. Capture abandonnée.")
@@ -616,8 +642,8 @@ async def _handle_message(msg, account) -> TaskResult | None:
     for key, (_, expires, _) in list(PENDING_PROOF.items()):
         if time.monotonic() >= expires:
             del PENDING_PROOF[key]
-    for key, (expires, _) in list(COMPLETE_PENDING.items()):
-        if time.monotonic() >= expires:
+    for key, pending in list(COMPLETE_PENDING.items()):
+        if time.monotonic() >= pending.expires:
             del COMPLETE_PENDING[key]
     proof_saved = bool(_PROOF_SAVED_RE.search(text))
     if not urls and not proof_saved and _PROOF_WORDS.search(text):
@@ -631,11 +657,12 @@ async def _handle_message(msg, account) -> TaskResult | None:
         if index is not None or proof_saved:
             reply = getattr(msg, "reply_to_msg_id", None)
             keys = [key for key in COMPLETE_PENDING if key[0] == DISTRIBUTOR_ID and key[1] < msg.id]
-            key = next((key for key in keys if key[1] == reply), None)
-            if key is None and keys == [LAST_TASK] and (reply is None or reply > LAST_TASK[1]):
-                key = LAST_TASK
+            if reply is None:
+                key = LAST_TASK if keys == [LAST_TASK] else None
+            else:
+                key = next((k for k in keys if reply in (k[1], COMPLETE_PENDING[k].upload_id)), None)
             if key is not None:
-                _, run = COMPLETE_PENDING.pop(key)
+                pending = COMPLETE_PENDING.pop(key)
                 try:
                     if index is not None:
                         await _send_task_action(msg.click, index)
@@ -646,8 +673,10 @@ async def _handle_message(msg, account) -> TaskResult | None:
                     await report_owner(f"⚠️ Capture envoyée. Impossible de confirmer la réception de la validation finale.\n{key[2]}")
                     return "failed"
                 _mark_validated(key, "follow")
-                if run is not None and run is AUTOMATION_TASK:
+                if pending.run is not None and pending.run is AUTOMATION_TASK:
                     _count_executed_task("follow")
+                pending.confirmed = True
+                pending.cleanup()
                 await report_owner(f"✅ Abonnement confirmé auprès de SMM Kingdom.\n{key[2]}")
                 return
     if STOP_REQUESTED:

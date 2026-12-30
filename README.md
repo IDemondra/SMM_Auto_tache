@@ -228,6 +228,8 @@ Le compagnon ignore notamment les liens ambigus, les pages indisponibles, les bo
 
 Si SMM Kingdom attribue à nouveau une tâche, le compagnon vérifie l’état affiché par Instagram pour le compte sélectionné. Un **Like** déjà présent est validé sans recliquer sur le cœur. Pour **Follow the profile**, si Instagram affiche déjà **Abonné(e)** ou **Following**, le compagnon prend une nouvelle capture du profil sans modifier l’abonnement. Il envoie cette preuve même si les captures de réussite ordinaires sont désactivées, puis attend l’accusé de SMM Kingdom avant d’envoyer **✅Completed**. Une demande d’abonnement en attente ne suffit pas.
 
+Les captures sont enregistrées dans `screenshots/` en JPEG, avec une qualité de 75 %. Après confirmation de la preuve par SMM Kingdom et envoi de **✅Completed**, seule la capture de cet abonnement est supprimée. Les preuves non confirmées et les captures de diagnostic restent sur l’appareil.
+
 Si la capture échoue ou disparaît avant l’envoi, le compagnon vérifie à nouveau l’abonnement et tente une nouvelle capture. Après une interruption, il peut retrouver le Follow en attente dans les messages récents grâce au compte, au lien et au message enregistrés localement. Il ne renvoie pas automatiquement une preuve dont l’envoi est incertain.
 
 Si une image masque la dernière tâche, le compagnon consulte les messages précédents pour retrouver le profil demandé et le compte choisi. Il ne lit pas le texte des images. Une image seule déclenche une nouvelle lecture. Si aucun compte connecté ne correspond au rappel, le compagnon ignore la tâche sans envoyer de capture.
