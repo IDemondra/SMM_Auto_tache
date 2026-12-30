@@ -190,8 +190,9 @@ async def simulate():
     print("[OK] boucle précise : 2 tâches validées à la suite puis arrêt à l'objectif")
 
     # Authentification locale relayée par DemondraBot : fenêtre simulée, aucun navigateur
-    async def fake_open_auth(prof):
+    async def fake_open_auth(prof, *, wait_for_close):
         assert prof["domain"] == "instagram.com", prof
+        assert wait_for_close is True
         return "ok"
 
     smm._open_auth_window = fake_open_auth

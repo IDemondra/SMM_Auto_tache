@@ -9,6 +9,9 @@ from .. import automation, comments
 from .. import userbot as runtime
 from ..messages import distributor_account_status
 
+# Ne pas réessayer chaque suffixe d'un montant sans unité.
+_REWARD_RE = re.compile(r"(?<![\d.,])[\d.,]+\s*cashcoins?", re.IGNORECASE)
+
 
 def _flatten_buttons(msg) -> list:
     out = []
@@ -74,13 +77,13 @@ def _single_task_url(by_key: dict[str, str], text: str) -> list[str]:
     urls = list(by_key.values())
     if len(urls) <= 1:
         return urls
-    if re.search(r"\bstor(?:y|ies)\b", text, re.I):
+    if re.search(r"\bstor(?:y|ies)\b", text, re.IGNORECASE):
         stories = [key for key in by_key if key.startswith("instagram.com/stories/")]
         if len({key.split("/")[2].casefold() for key in stories}) == 1:
             return [min((by_key[key] for key in stories), key=len)]
     if runtime._FOLLOW_ACTION_RE.search(text):
         prefix = "instagram.com/profile/"
-    elif comments.is_task(text) or re.search(r"\b(like|j['’]aime)\b", automation.URL_RE.sub("", text), re.I):
+    elif comments.is_task(text) or re.search(r"\b(like|j['’]aime)\b", automation.URL_RE.sub("", text), re.IGNORECASE):
         prefix = "instagram.com/post/"
     else:
         return urls
@@ -105,5 +108,5 @@ def guess_action(text: str, url: str) -> str:
 
 
 def parse_reward(text: str) -> str:
-    m = re.search(r"([\d.,]+\s*cashcoins?)", text or "", re.I)
-    return m.group(1) if m else ""
+    match = _REWARD_RE.search(text or "")
+    return match.group() if match else ""

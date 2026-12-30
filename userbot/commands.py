@@ -3,14 +3,19 @@ from __future__ import annotations
 
 import asyncio
 import re
-import sqlite3
-from contextlib import closing
 
 from .. import userbot as runtime
-from ..messages import SMM_ACTIONS, SMM_AUTH_NETWORKS, SMM_AUTH_PREFIX, SMM_TASK_TYPES, TASK_COUNT_HINT
+from ..messages import (
+    SMM_ACTIONS,
+    SMM_AUTH_NETWORKS,
+    SMM_AUTH_PREFIX,
+    SMM_TASK_TYPES,
+    TASK_COUNT_HINT,
+)
 from .auth import _account_lines, _companion_state, start_auth
 from .delivery import _require_access
 from .relay import _shutdown_companion
+from .storage import db_action_counts
 
 
 async def control(text: str, controller: int) -> None:
@@ -97,12 +102,8 @@ async def control(text: str, controller: int) -> None:
         mode = "Lecture seule" if runtime.DRY_RUN else "Exécution réelle"
         reply = f"📱 Telegram connecté · Écoute active\n{runtime.NETWORK.title()} · {mode}"
     if action == "stats":
-        prefix = f"{'dry' if runtime.DRY_RUN else 'live'}:{runtime.DISTRIBUTOR_ID}:*"
-        with closing(sqlite3.connect(runtime.DB_PATH)) as db:
-            counts = dict(db.execute(
-                "SELECT action, COUNT(*) FROM seen WHERE key GLOB ? AND key NOT GLOB '*:skip' GROUP BY action",
-                (prefix,)))
-        total = sum(counts.get(action, 0) for action in SMM_TASK_TYPES["all"])
+        counts = db_action_counts()
+        total = sum(counts.values())
         reply += (f"\nTâches effectuées : {total}\n"
                   f"Like : {counts.get('like', 0)} · Follow : {counts.get('follow', 0)} · "
                   f"Commentaire : {counts.get('comment', 0)} · Story : {counts.get('story', 0)}")

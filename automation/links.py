@@ -5,6 +5,8 @@ import re
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse
 
 URL_RE = re.compile(r"https?://[^\s<>\"']+")
+_INVALID_URL_CHAR = re.compile(r"[\x00-\x1f\s\\]")
+_SECONDS_RE = re.compile(r"(?<!\d)(\d+)\s*sec", re.IGNORECASE)
 _FOLLOWED = ("Following", "Suivi", "Abonné", "Abonnée", "Abonné(e)")
 _REQUESTED = ("Requested", "Demandé", "Demande envoyée")
 
@@ -47,7 +49,7 @@ def _task_url_key(url: str) -> str:
 
 def web_host(url: str, *, secure: bool = False) -> str:
     """Hôte HTTP(S) sans identifiants ; HTTPS sur le port standard pour les comptes."""
-    if "\\" in url or any(c.isspace() or ord(c) < 32 for c in url):
+    if _INVALID_URL_CHAR.search(url):
         return ""
     try:
         parsed = urlparse(url)
@@ -82,15 +84,15 @@ def parse_instruction(text: str) -> tuple[int | None, list]:
     steps: list = []
     wait_s = None
     if text:
-        m = re.search(r"wait[:\s]*(\d+)", text, re.I) or re.search(r"(\d+)\s*(?:sec|second)", text, re.I)
+        m = re.search(r"wait[:\s]*(\d+)", text, re.IGNORECASE) or _SECONDS_RE.search(text)
         if m:
             wait_s = int(m.group(1))
-        if re.search(r"scroll|défil|defil", text, re.I):
+        if re.search(r"scroll|défil|defil", text, re.IGNORECASE):
             steps.append({"scroll_down": 800})
-        if re.search(r"\blike\b|j['’]aime", text, re.I):
+        if re.search(r"\blike\b|j['’]aime", text, re.IGNORECASE):
             steps.append({"click_any_text": ["Like", "J'aime", "J’aime"],
                           "expect_any_text": ["Unlike", "Aimé", "Liked", "Je n'aime plus", "Je n’aime plus"]})
-        if re.search(r"\bfollow\b|\bsuivre\b", text, re.I):
+        if re.search(r"\bfollow\b|\bsuivre\b", text, re.IGNORECASE):
             # Comptes privés : le bouton passe à « Requested » (en attente), pas « Following »
             steps.append({"click_any_text": ["Follow", "Suivre"],
                           "expect_any_text": [*_FOLLOWED, *_REQUESTED]})

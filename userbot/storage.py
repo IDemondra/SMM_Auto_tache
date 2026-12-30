@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 
 from .. import userbot as runtime
+from ..messages import SMM_TASK_TYPES
 
 
 def _now() -> str:
@@ -18,9 +19,26 @@ def db_init_seen() -> None:
             "CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY, url TEXT,"
             " action TEXT, created_at TEXT)"
         )
+        db.execute("CREATE INDEX IF NOT EXISTS seen_stats ON seen(action, key) "
+                   "WHERE key NOT GLOB '*:skip'")
         db.execute("CREATE TABLE IF NOT EXISTS pending_follow (distributor INTEGER PRIMARY KEY,"
                    " message_id INTEGER NOT NULL, url TEXT NOT NULL, account TEXT NOT NULL)")
         db.commit()
+
+
+def db_action_counts() -> dict[str, int]:
+    """Compter les actions du distributeur dans le mode courant, hors tâches ignorées."""
+    prefix = f"{'dry' if runtime.DRY_RUN else 'live'}:{runtime.DISTRIBUTOR_ID}:*"
+    with closing(sqlite3.connect(runtime.DB_PATH)) as db, db:
+        # Les comptages par action doivent lire le même état, même si une tâche se termine.
+        db.execute("BEGIN")
+        return {
+            action: db.execute(
+                "SELECT COUNT(*) FROM seen WHERE action=? AND key GLOB ? AND key NOT GLOB '*:skip'",
+                (action, prefix),
+            ).fetchone()[0]
+            for action in SMM_TASK_TYPES["all"]
+        }
 
 
 def db_new_task(message_id: int, url: str, action: str, *, record: bool = True, account=None) -> bool:
