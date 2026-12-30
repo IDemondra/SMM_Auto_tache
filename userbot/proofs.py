@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .. import automation
 from .. import userbot as runtime
+from .accounts import pause_instagram
 from .delivery import _button_index, _require_access, _send_task_action
 from .storage import _close_pending_follow, _pending_account
 
@@ -58,7 +59,13 @@ async def _recapture_follow(key, run) -> str:
     task["verify_follow"] = True
     runtime.log.info("Capture du Follow manquante : nouvelle vérification sans clic.")
     timeout = automation.task_timeout(runtime.CFG)
-    await asyncio.wait_for(runtime.execute_task(task), timeout=timeout)
+    try:
+        await asyncio.wait_for(runtime.execute_task(task), timeout=timeout)
+    except automation.InstagramSessionChallenge as error:
+        profile = automation.find_login_profile("instagram.com", runtime.CFG, account=account)
+        if profile is not None:
+            await pause_instagram(profile, error)
+        raise
     if (task.get("skip_reason") or task.get("requested") or not task.get("screenshot")
             or not Path(task["screenshot"]).is_file()):
         raise automation.UnconfirmedClick("Abonnement non confirmé sur le profil demandé.")
@@ -124,6 +131,9 @@ async def _send_proof(msg, *, key=None) -> bool | str:
         pending.upload_id = getattr(uploaded, "id", None)
         pending.sent = True
         pending.cleanup()
+    except automation.InstagramSessionChallenge:
+        runtime.COMPLETE_PENDING.pop(key, None)
+        return False
     except automation.UnconfirmedClick:
         runtime.COMPLETE_PENDING.pop(key, None)
         runtime.log.info("Abonnement non confirmé. Capture abandonnée.")

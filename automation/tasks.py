@@ -14,7 +14,7 @@ from .. import comments
 from .actions import MissingActionButton, UnconfirmedClick, _instagram_story_username, _view_all_stories
 from .links import _FOLLOWED, _REQUESTED, URL_RE, _matches_domain, classify, parse_instruction, web_host
 from .login import _submit_login
-from .profiles import InstagramSessionChallenge, instagram_session_issue, login_profile_for, profile_key
+from .profiles import InstagramSessionChallenge, check_instagram_page, login_profile_for, profile_key
 
 _INSTAGRAM_UNAVAILABLE = re.compile(
     r"^(?:(?:Sorry,? )?(?:This )?(?:page|post|content|profile|reel) "
@@ -40,6 +40,9 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
     visit_only = route_handler is not None
     account = task.get("account")
     prof = None if visit_only else login_profile_for(task["url"], cfg, account=account)
+    instagram = prof and _matches_domain(prof.get("domain", ""), "instagram.com")
+    if instagram and prof.get("session_verified") is False:
+        raise RuntimeError("Compte Instagram en pause. Reconnecte-le avant de reprendre.")
     comment_text = task.get("comment_text")
     if comment_text is not None and (comment_db is None or prof is None or not comments.post_id(task["url"])):
         raise RuntimeError("Aucun profil Instagram disponible pour cette publication.")
@@ -59,6 +62,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
     try:
         async with browser.page_for(prof, cfg, base, proxy, route_handler, keep=keep) as page:
             completed = False
+            capture_allowed = not instagram
             try:
                 login = {} if visit_only or verify_follow or comment_text is not None else cfg.get("login", {})
                 host = web_host(task["url"], secure=True)
@@ -72,12 +76,10 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 response = await page.goto(task["url"], wait_until="domcontentloaded", timeout=60000)
                 status = response.status if response else 0
                 missing = status in (404, 410) and target is not None
+                if instagram:
+                    await check_instagram_page(page)
                 if status >= 400 and not missing:
                     raise RuntimeError(f"Page inaccessible (HTTP {status}).")
-                if prof and _matches_domain(prof.get("domain", ""), "instagram.com"):
-                    issue = instagram_session_issue(page.url)
-                    if issue:
-                        raise InstagramSessionChallenge(issue)
                 # Les actions SMM attendent déjà le bouton ou l’éditeur sur la nouvelle page.
                 wait_s = task.get("wait_seconds")
                 if wait_s is not None or not (keep and (task.get("instruction_steps") or comment_text)):
@@ -91,10 +93,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                             and (not keep or prof.get("username_selector"))):
                         require = bool(task.get("auth_requested") or task.get("instruction_steps"))
                         task["auth_done"] = await runtime._do_auth(page, prof, task["url"], require=require)
-                        if _matches_domain(prof.get("domain", ""), "instagram.com"):
-                            issue = instagram_session_issue(page.url)
-                            if issue:
-                                raise InstagramSessionChallenge(issue)
+                        if instagram:
+                            await check_instagram_page(page)
                         if login_profile_for(page.url, cfg, account=account) is not prof:
                             raise RuntimeError("Redirection vers un domaine inattendu après connexion.")
                     task["session_cookies"] = await runtime._session_cookie_names(page, prof)
@@ -128,9 +128,13 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                             task["skip_reason"] = "Instagram indique que cette page est indisponible."
                             return
                         raise RuntimeError("Redirection Instagram : vérifie la connexion et le lien de la tâche.")
+                if instagram:
+                    await check_instagram_page(page)
+                check_access = task.get("check_access")
+                if check_access:
+                    check_access()
                 if not visit_only:
                     await runtime._dismiss_interstitial(page)
-                check_access = task.get("check_access")
                 if verify_follow:
                     # Relever l’état sans rejouer le clic, même si le bouton Suivre est réapparu.
                     labels = ["Follow", "Suivre", *_FOLLOWED, *_REQUESTED]
@@ -150,36 +154,45 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     await _view_all_stories(page, cfg)
                 elif not visit_only:
                     for txt in cfg.get("generic_click_texts", []):
+                        if instagram:
+                            await check_instagram_page(page)
+                        if check_access:
+                            check_access()
                         try:
                             loc = page.get_by_text(str(txt), exact=False).first
                             if await loc.count() > 0:
-                                if check_access:
-                                    check_access()
                                 await loc.click(timeout=5000)
                         except Exception as e:  # un clic générique ne doit pas faire échouer la visite
                             runtime.log.warning("Clic générique ignoré (%s)", type(e).__name__)
                     steps = task.get("instruction_steps", []) + (task.get("scenario") or {}).get("steps", [])
                     for step in steps:
+                        if instagram:
+                            await check_instagram_page(page)
                         if check_access:
                             check_access()
                         result = await runtime._run_step(page, step)
                         if result in _REQUESTED:
                             task["requested"] = True
-                if prof and _matches_domain(prof.get("domain", ""), "instagram.com"):
-                    issue = instagram_session_issue(page.url)
-                    if issue:
-                        raise InstagramSessionChallenge(issue)
+                if instagram:
+                    await check_instagram_page(page)
                     if keep:
                         await browser.check_user(prof)
                 completed = True
-            except (MissingActionButton, UnconfirmedClick, comments.CommentUnavailable,
-                    comments.CommentUnconfirmed) as error:
-                if not can_skip:
+            except InstagramSessionChallenge:
+                raise
+            except Exception as error:
+                if instagram:
+                    # Une boîte de vérification peut masquer le bouton ou interrompre le clic.
+                    await check_instagram_page(page)
+                    capture_allowed = True
+                if not can_skip or not isinstance(error, (MissingActionButton, UnconfirmedClick,
+                                                         comments.CommentUnavailable, comments.CommentUnconfirmed)):
                     raise
                 task["skip_reason"] = str(error)
             finally:
                 # La preuve du Follow est obligatoire, même si les captures de confort sont désactivées.
-                capture = not task.get("skip_reason") and (
+                # Ne jamais transmettre une page de sécurité ou de connexion Instagram.
+                capture = (completed or capture_allowed) and not task.get("skip_reason") and (
                     not completed or (series and action == "follow")
                     or (action != "like" and cfg.get("screenshot_on_success", True)))
                 if page is not None and action != "comment" and comment_text is None and capture:

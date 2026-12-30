@@ -13,9 +13,10 @@ from .accounts import (
     _is_account_prompt,
     _matching_accounts,
     _network_domain,
-    _process_flagged,
 )
 from .delivery import _skip_task
+from .guards import _process_flagged, account_blocked
+from .history import guarded_history
 from .parsing import extract_task_urls
 from .proofs import _requests_proof
 from .storage import _discard_follow, _pending_account, db_new_skip, db_new_task
@@ -40,6 +41,8 @@ def _resume_follow(recent, profiles):
                 return None
             account = _pending_account(key)
             if account:
+                if account_blocked(account):
+                    return None
                 for label, profile in profiles.items():
                     if profile == account:
                         return msg, label
@@ -49,6 +52,8 @@ def _resume_follow(recent, profiles):
             # Tâche arrivée entre deux lectures : le pseudo envoyé juste avant doit être identifiable.
             if reminder and i + 1 < len(recent) and getattr(recent[i + 1], "out", False):
                 label = _account_label_key(comments.message_text(recent[i + 1]))
+                if label in runtime.FLAGGED_ACCOUNTS:
+                    return None
                 if label in profiles and db_new_task(msg.id, urls[0], "follow", account=profiles[label]):
                     return msg, label
             if reminder and db_new_skip(msg.id, urls[0], "follow"):
@@ -64,8 +69,11 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     domain = _network_domain(network)
     if profiles is None:
         profiles = await runtime._rotation_profiles(domain)
-    recent = await runtime._history_messages(client, entity, 12)
-    await _process_flagged(recent)
+    recent = await guarded_history(client, entity, 12)
+    if runtime.GUARD.paused or runtime.STOP_REQUESTED:
+        return ([], [], []), "", []
+    if account_blocked(runtime.SELECTED_ACCOUNT):
+        runtime.SELECTED_ACCOUNT = None
     if runtime.RUN_ACTIVE and domain == "instagram.com" and "follow" in runtime.TASK_TYPES:
         pending = _resume_follow(recent, profiles)
         if pending:
@@ -112,6 +120,8 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
             current_network = domain
 
     await _process_flagged(step1 + step2)
+    if runtime.GUARD.paused:
+        return ([], [], []), "", []
     detected = _detected_distributor_accounts(step1, domain)
     buttons = next((labels for msg in reversed(step2) if (labels := _account_buttons(msg))), [])
     available = buttons or detected

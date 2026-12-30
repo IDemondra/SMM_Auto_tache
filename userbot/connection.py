@@ -159,6 +159,7 @@ async def listen(entity) -> None:
     runtime.CONTROLLER_ID = peer.id
     runtime.DISTRIBUTOR_ID = entity.id
     runtime.DISTRIBUTOR_ENTITY = entity
+    runtime.GUARD.restore(entity.id)
     runtime.STOP_REQUESTED = False
     handlers = set()
 
@@ -240,12 +241,21 @@ async def _run_session(entity, access: CompanionAccess, handlers: set) -> None:
     runtime.log.info("Compagnon connecté. Dans @DemondraBot, touche 🏠 Menu puis 📊 Mon statut.")
     await runtime._send_state_sync(access.peer.id)
 
+    @runtime.CLIENT.on(events.MessageEdited(chats=entity, incoming=True, forwards=False))
+    @runtime.CLIENT.on(events.NewMessage(chats=entity, outgoing=True, pattern=r"(?i)^/fix_"))
+    async def intervention(event):
+        if access.active and runtime.SHUTDOWN_TASK is None:
+            await runtime._process_flagged([event.message])
+
     @runtime.CLIENT.on(events.NewMessage(chats=entity, incoming=True))
     async def handler(event):
-        if access.active and runtime.SHUTDOWN_TASK is None and (not runtime.RUN_ACTIVE or not extract_task_urls(event.message)):
+        if access.active and runtime.SHUTDOWN_TASK is None:
             handlers.add(asyncio.current_task())
             try:
-                await runtime.on_message(event.message)
+                if runtime.RUN_ACTIVE and extract_task_urls(event.message):
+                    await runtime._process_flagged([event.message])
+                else:
+                    await runtime.on_message(event.message)
             finally:
                 handlers.discard(asyncio.current_task())
 

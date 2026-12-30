@@ -222,6 +222,14 @@ Tu peux ajouter des comptes Instagram sans limite, même quand tous les comptes 
 
 Une fois le tour terminé, le compagnon attend entre **20 et 60 secondes** avant de mélanger à nouveau les comptes. Avec un seul compte, il attend aussi entre deux passages et reprend directement ce compte. **Stop** interrompt la pause. La progression est conservée et la recherche se termine dès que l’objectif est atteint.
 
+**Interventions manuelles**
+
+- Quand SMM Kingdom signale un profil, le compagnon t’indique les actions à faire. Effectue-les puis envoie toi-même `/fix_pseudo` dans SMM Kingdom en reprenant le pseudo de l’alerte. Les autres comptes restent disponibles. Seule une réponse positive de SMM Kingdom liée à la commande ou au compte le remet dans la rotation.
+- Un CAPTCHA détecté ou une image isolée reçue en réponse au menu met les échanges automatiques avec SMM Kingdom en pause. Ouvre sa conversation dans Telegram et résous la vérification. La série reprend après confirmation reconnue. **Stop** reste disponible.
+- Si Instagram affiche une demande de vérification ou une restriction reconnue, seul ce profil est suspendu. Arrête la série, reconnecte ce compte dans **🔐 Authentification**, puis relance la série.
+
+Les pauses SMM Kingdom restent enregistrées après redémarrage. Si la réponse de SMM Kingdom est ambiguë ou absente, la pause reste active. La table `instagram_restrictions` de `data/smm_tasks.db` conserve le profil, le motif et la date UTC de chaque suspension Instagram.
+
 Ouvre **🤖 Automatisation SMM → Commencer l’automatisation**. Indique un nombre de 1 à 10 000 ou `0` pour une série sans limite. Choisis ensuite Follow, Like, Follow + Like, Commentaires, Stories ou **Tout**. Pendant la série, **⏹ Stop** apparaît à côté du menu. La tâche en cours peut se terminer avant le bilan.
 
 Si une tâche échoue, le compagnon clique sur **Skip** quand il peut identifier un seul bouton. Si le bouton manque, si le clic échoue ou si SMM Kingdom ne répond plus, le compagnon passe aux autres tâches ou revient au menu. Il respecte les délais imposés par Telegram. Une tâche ignorée ne compte pas dans l’objectif.

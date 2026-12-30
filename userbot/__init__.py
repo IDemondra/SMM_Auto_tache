@@ -58,8 +58,8 @@ from ..messages import flagged_account as flagged_account
 from ..messages import send_report as send_report
 from .accounts import _account_key_for as _account_key_for
 from .accounts import _matching_accounts as _matching_accounts
-from .accounts import _process_flagged as _process_flagged
-from .accounts import _remember_flagged as _remember_flagged
+from .guards import _process_flagged as _process_flagged
+from .guards import DistributorGuard, _remember_flagged as _remember_flagged
 from .accounts import _rotation_profiles as _rotation_profiles
 from .auth import AUTH_MESSAGES as AUTH_MESSAGES
 from .auth import _companion_state as _companion_state
@@ -147,8 +147,7 @@ SHUTDOWN_TASK: asyncio.Task[bool] | None = None
 DISTRIBUTOR_ENTITY = None
 SELECTED_ACCOUNT = None  # profil choisi chez le distributeur pour les tâches suivantes
 FLAGGED_ACCOUNTS: set[str] = set()  # comptes signalés (story/Pending VIP) à ignorer dans la boucle
-AUTO_FIX_SENT: set[tuple[str, int]] = set()
-FLAGGED_REPORTED: set[tuple[str, int]] = set()  # warnings déjà rapportés au bot (anti-doublon d'historique)
+GUARD = DistributorGuard()
 PROOF_BACK_SENT: set[tuple[int, int]] = set()  # ❌ preuve exigée sans capture : Back déjà envoyé pour ce message
 BLOCKED_ACCOUNTS: dict[str, str] = {}  # sessions Instagram à vérifier avant de rejoindre une prochaine rotation
 VALIDATE_WORDS = ("done", "check", "complete", "completed", "verify", "submit", "finish",

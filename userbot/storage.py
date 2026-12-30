@@ -13,6 +13,21 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _init_restrictions(db) -> None:
+    db.execute("CREATE TABLE IF NOT EXISTS instagram_restrictions ("
+               "id INTEGER PRIMARY KEY, account TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL)")
+
+
+def record_restriction(account: str, reason: str) -> None:
+    try:
+        with closing(sqlite3.connect(runtime.DB_PATH)) as db, db:
+            _init_restrictions(db)
+            db.execute("INSERT INTO instagram_restrictions (account, reason, created_at) VALUES (?, ?, ?)",
+                       (account, reason, _now()))
+    except sqlite3.Error as error:
+        runtime.log.warning("Historique Instagram indisponible (%s)", type(error).__name__)
+
+
 def db_init_seen() -> None:
     with closing(sqlite3.connect(runtime.DB_PATH)) as db:
         db.execute(
@@ -23,6 +38,7 @@ def db_init_seen() -> None:
                    "WHERE key NOT GLOB '*:skip'")
         db.execute("CREATE TABLE IF NOT EXISTS pending_follow (distributor INTEGER PRIMARY KEY,"
                    " message_id INTEGER NOT NULL, url TEXT NOT NULL, account TEXT NOT NULL)")
+        _init_restrictions(db)
         db.commit()
 
 

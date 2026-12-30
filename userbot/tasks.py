@@ -6,21 +6,30 @@ import asyncio
 from .. import automation, comments
 from .. import userbot as runtime
 from ..messages import SMM_TASK_TYPES
+from .accounts import pause_instagram
+from .guards import account_blocked, check_task_allowed
 from .delivery import _button_index, _require_access, _send_task_action
 from .proofs import _send_proof
 from .storage import _mark_validated
 
 
+def _check_access() -> None:
+    _require_access()
+    check_task_allowed()
+
+
 async def execute_task(task: dict) -> None:
     _require_access()
-    task["check_access"] = _require_access
+    task["check_access"] = _check_access
     await automation.execute_task(task, cfg=runtime.CFG, base=runtime.BASE, screenshots=runtime.BASE / "screenshots",
                                   comment_db=runtime.DB_PATH, browser=runtime.RUN_BROWSER)
 
 
 def _comment_allowed() -> bool:
     _require_access()
-    return runtime.RUN_ACTIVE and "comment" in runtime.TASK_TYPES and not (runtime.DRY_RUN or runtime.STOP_REQUESTED)
+    return (runtime.RUN_ACTIVE and "comment" in runtime.TASK_TYPES
+            and not (runtime.DRY_RUN or runtime.STOP_REQUESTED or runtime.GUARD.paused)
+            and not account_blocked(runtime.SELECTED_ACCOUNT))
 
 
 async def _comment_report(text: str, photo: str | None = None) -> None:
@@ -40,6 +49,8 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
     _require_access()
     if runtime.DRY_RUN:
         raise RuntimeError("Exécution bloquée en lecture seule.")
+    if runtime.GUARD.paused or account_blocked(account):
+        return "failed"
     if action not in SMM_TASK_TYPES["all"]:
         return "skip"  # aucune tâche « visite » : seuls Like, Follow, Commentaire et Story existent
     follow = action == "follow"
@@ -54,38 +65,26 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         timeout = automation.task_timeout(runtime.CFG)
         await asyncio.wait_for(runtime.execute_task(task), timeout=timeout)
         _require_access()
+        if (runtime.GUARD.paused or account_blocked(account)
+                or (runtime.GUARD.resume_after and msg.id <= runtime.GUARD.resume_after)):
+            return "failed"
         if task.get("skip_reason"):
             runtime.log.info("Action %s indisponible : %s", action, task["skip_reason"])
             return "skip"
         if action == "comment" and not task.get("comment_confirmed"):
             raise RuntimeError("Commentaire non confirmé. Vérifie la publication avant de continuer.")
+    except automation.InstagramSessionChallenge as error:
+        profile = automation.login_profile_for(url, runtime.CFG, account=account)
+        if profile is not None:
+            await pause_instagram(profile, error)
+        else:
+            await runtime.report_owner("🔐 Vérification Instagram requise. Aucun profil identifié.")
+        return "failed"
     except Exception as error:
         reason = automation.failure_reason(error)
-        challenge = isinstance(error, automation.InstagramSessionChallenge)
-        profile = None
-        if challenge and account:
-            profile = automation.find_login_profile("instagram.com", runtime.CFG, account=account)
-        if profile is not None:
-            profile["session_verified"] = False
-            try:
-                automation._save_config(runtime.CFG, runtime.BASE)
-            except OSError as save_error:
-                runtime.log.warning("État de session non enregistré (%s)", type(save_error).__name__)
-            key = automation.profile_key(profile)
-            runtime.BLOCKED_ACCOUNTS[key] = str(error)
-            runtime.log.warning("Instagram @%s mis en pause. %s", profile.get("account") or key, reason)
-            if runtime.CONTROLLER_ID is not None:
-                await runtime._send_state_sync(runtime.CONTROLLER_ID)
         runtime.log.warning("Tâche SMM en échec (%s)", type(error).__name__)
         title = "Tâche ignorée" if runtime.RUN_ACTIVE else "Échec"
         message = f"⚠️ [SMM] {title} · {automation.action_label(task)}\n{url}\n{reason}"
-        if challenge and profile is not None:
-            account_label = profile.get("account") or "compte"
-            message += (
-                f"\n🔐 Instagram @{account_label} est mis en pause; "
-                "les autres profils continuent. "
-                "Arrête l’automatisation, reconnecte ce compte depuis 🔐 Authentification, puis relance pour le remettre dans la rotation."
-            )
         await notify(message, photo=task.get("screenshot"))
         return "failed"
     shot = task.get("screenshot")

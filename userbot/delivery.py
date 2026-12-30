@@ -7,6 +7,7 @@ import re
 from .. import automation
 from .. import userbot as runtime
 from ..messages import send_report
+from .guards import check_task_allowed
 from .parsing import _flatten_buttons
 from .storage import _discard_follow
 
@@ -39,6 +40,7 @@ async def _send_task_action(send, *args):
     """Borner l’envoi sans rejouer une action dont la réception est incertaine."""
     from telethon.errors import FloodWaitError
 
+    check_task_allowed()
     timeout = automation.task_timeout(runtime.CFG)
     try:
         return await asyncio.wait_for(send(*args), timeout=timeout)

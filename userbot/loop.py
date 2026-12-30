@@ -13,10 +13,11 @@ from .accounts import (
     _account_label_key,
     _is_account_prompt,
     _network_domain,
-    _process_flagged,
     _retry_profiles,
 )
 from .delivery import _note_flood_wait, _require_access, _skip_task
+from .guards import _process_flagged, account_blocked
+from .history import guarded_history
 from .parsing import extract_task_urls
 from .storage import _discard_follow
 
@@ -28,7 +29,9 @@ async def _task_replies(entity, after: int, before_proof: int | None) -> list | 
     no_tasks = False
     while not runtime.STOP_REQUESTED and (not runtime.RUN_TARGET or runtime.RUN_DONE < runtime.RUN_TARGET) \
             and runtime.time.monotonic() < deadline:
-        recent = await runtime._history_messages(runtime.CLIENT, entity, 12)
+        recent = await guarded_history(runtime.CLIENT, entity, 12)
+        if runtime.GUARD.paused or account_blocked(runtime.SELECTED_ACCOUNT):
+            return []
         proof_failed = False
         for msg in reversed(recent):
             if getattr(msg, "out", False) or msg.id <= after:
@@ -66,12 +69,17 @@ async def _run_steps(steps, entity) -> list:
         result = await runtime.on_message(step, account=runtime.SELECTED_ACCOUNT)
         if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
             break
+        if runtime.GUARD.paused or account_blocked(runtime.SELECTED_ACCOUNT):
+            return []
         if result is None:
             continue
         if result == "failed":
             _discard_follow(step.id)
             continue
         replies = await _next_replies(entity, step.id, before if result == "proof" else None)
+        if (runtime.GUARD.paused or step.id <= runtime.GUARD.resume_after
+                or account_blocked(runtime.SELECTED_ACCOUNT)):
+            return []
         if result == "proof" and runtime.RUN_DONE == before and runtime.RUN_ACTIVE and not runtime.STOP_REQUESTED:
             runtime.log.warning("Abonnement non confirmé. Tâche ignorée.")
             if not replies and await _skip_task(step, "follow") == "skip":
@@ -92,29 +100,6 @@ async def _next_round(reason: str, tried: set[str], profiles: dict[str, str],
             _require_access()
             await _retry_profiles(profiles, retry)
             runtime.RUN_BROWSER.set_profiles(profiles)
-
-
-def _apply_blocked_profiles(profiles: dict[str, str], retry: list[tuple[int, dict]]) -> None:
-    if not runtime.BLOCKED_ACCOUNTS:
-        return
-    configured = automation.profiles_for_domain("instagram.com", runtime.CFG)
-    for key, reason in tuple(runtime.BLOCKED_ACCOUNTS.items()):
-        prof = next((item for item in configured if automation.profile_key(item) == key), None)
-        if prof is None:
-            runtime.log.warning("Compte Instagram ignoré. Profil local introuvable (%s).", reason)
-            continue
-        for label, profile_key in tuple(profiles.items()):
-            if profile_key == key:
-                profiles.pop(label, None)
-        number = next((i for i, item in enumerate(configured, 1) if item is prof), 0)
-        if number and not any(item is prof for _, item in retry):
-            retry.append((number, prof))
-        runtime.log.warning(
-            "Profil Instagram n°%d (@%s) retiré de la rotation. %s Reconnexion manuelle requise.",
-            number, prof.get("account") or key, reason)
-    runtime.BLOCKED_ACCOUNTS.clear()
-    if runtime.RUN_BROWSER is not None:
-        runtime.RUN_BROWSER.set_profiles(profiles)
 
 
 async def _automation_loop(controller: int) -> None:
@@ -138,15 +123,31 @@ async def _automation_loop(controller: int) -> None:
         runtime.BLOCKED_ACCOUNTS.clear()
         await runtime._send_state_sync(controller)
         account_menu = AccountMenu()
-        runtime.FLAGGED_ACCOUNTS.clear()
-        runtime.AUTO_FIX_SENT.clear()
         while runtime.RUN_ACTIVE and not runtime.STOP_REQUESTED and (not runtime.RUN_TARGET or runtime.RUN_DONE < runtime.RUN_TARGET):
             _require_access()
+            if runtime.BLOCKED_ACCOUNTS:
+                for label, key in list(profiles.items()):
+                    if key in runtime.BLOCKED_ACCOUNTS:
+                        del profiles[label]
+                runtime.RUN_BROWSER.set_profiles(profiles)
+                runtime.BLOCKED_ACCOUNTS.clear()
             if domain == "instagram.com" and not profiles:
                 if not retry:
                     reason = _NO_AVAILABLE_ACCOUNT
                     break
                 await _next_round("Détection des comptes en attente.", tried, profiles, retry)
+                continue
+            if runtime.GUARD.paused or (profiles and profiles.keys() <= runtime.FLAGGED_ACCOUNTS):
+                continuation = []
+                runtime.SELECTED_ACCOUNT = None
+                tried.clear()
+                await runtime._sleep_poll(max(3.0, runtime.POLL_INTERVAL))
+                if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
+                    break
+                try:
+                    await guarded_history(runtime.CLIENT, runtime.DISTRIBUTOR_ENTITY or runtime.DISTRIBUTOR_ID, 12)
+                except Exception as error:
+                    runtime.log.warning("Vérification SMM différée (%s)", type(error).__name__)
                 continue
             if continuation:
                 prompts, steps, chosen, candidates = [], continuation, "", []
@@ -170,9 +171,8 @@ async def _automation_loop(controller: int) -> None:
             if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
                 break
             if domain == "instagram.com" and not candidates and any(_is_account_prompt(msg) for msg in prompts):
-                if runtime.RUN_DONE or last_candidates or retry:
+                if runtime.RUN_DONE or last_candidates or retry or profiles.keys() & runtime.FLAGGED_ACCOUNTS:
                     await _next_round("Aucun compte disponible pour le moment.", tried, profiles, retry)
-                    runtime.FLAGGED_ACCOUNTS.clear()
                     continue
                 reason = _NO_AVAILABLE_ACCOUNT
                 break
@@ -188,9 +188,12 @@ async def _automation_loop(controller: int) -> None:
                         await _process_flagged(steps)
                     steps = []
             continuation = await _run_steps(steps, entity)
-            _apply_blocked_profiles(profiles, retry)
             if not chosen and steps and not continuation:
                 chosen = last_account
+            if runtime.GUARD.paused or account_blocked(runtime.SELECTED_ACCOUNT):
+                continuation = []
+                runtime.SELECTED_ACCOUNT = None
+                continue
             if runtime.STOP_REQUESTED or (runtime.RUN_TARGET and runtime.RUN_DONE >= runtime.RUN_TARGET):
                 break
             if continuation:

@@ -6,6 +6,7 @@ import asyncio
 from .. import automation, comments
 from .. import userbot as runtime
 from .delivery import _note_flood_wait, _require_access
+from .guards import _process_flagged
 
 
 def _note_poll_duration(elapsed: float) -> None:
@@ -50,6 +51,29 @@ async def _history_messages(client, entity, limit):
         return messages
 
 
+async def guarded_history(client, entity, limit, *, after=None):
+    """Pendant un CAPTCHA, seule la lecture des réponses reste autorisée."""
+    messages = await runtime._history_messages(client, entity, limit)
+    await _process_flagged(messages)
+    if after is not None and runtime.RUN_ACTIVE:
+        replies = [msg for msg in messages if msg.id > after and not getattr(msg, "out", False)
+                   and not runtime._COMPLETION_RECEIPT_RE.match(comments.message_text(msg))]
+        if replies and all(getattr(msg, "photo", None) and not comments.message_text(msg).strip()
+                           and not getattr(msg, "buttons", None) for msg in replies):
+            await _process_flagged(replies, image_only=True)
+    while runtime.GUARD.paused:
+        if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
+            return []
+        await runtime._sleep_poll(max(3.0, runtime.POLL_INTERVAL))
+        if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
+            return []
+        _require_access()
+        messages = await runtime._history_messages(client, entity, 12)
+        await _process_flagged(messages)
+    cutoff = runtime.GUARD.resume_after
+    return [msg for msg in messages if msg.id > cutoff] if cutoff else messages
+
+
 async def send_and_wait(client, entity, text: str, timeout: float = 20, interval: float = 2) -> list:
     """Envoie un texte (= clic sur un bouton de réponse) et attend la réponse."""
     _require_access()
@@ -57,24 +81,29 @@ async def send_and_wait(client, entity, text: str, timeout: float = 20, interval
         raise RuntimeError("Envoi bloqué en lecture seule.")
     if runtime.RUN_ACTIVE and runtime.STOP_REQUESTED:
         return []
-    msgs = await runtime._history_messages(client, entity, 1)
+    cutoff = runtime.GUARD.resume_after
+    msgs = await guarded_history(client, entity, 1)
+    if (runtime.GUARD.paused or runtime.GUARD.resume_after != cutoff
+            or text.strip().lstrip("@").casefold() in runtime.FLAGGED_ACCOUNTS):
+        return []
     _require_access()
     if runtime.RUN_ACTIVE and runtime.STOP_REQUESTED:
         return []
-    before = msgs[0].id if msgs else 0
+    before = msgs[0].id if msgs else runtime.GUARD.resume_after
     await asyncio.wait_for(client.send_message(entity, text), timeout=automation.task_timeout(runtime.CFG))
     deadline = runtime.time.monotonic() + timeout
     while runtime.time.monotonic() < deadline:
         if runtime.RUN_ACTIVE and runtime.STOP_REQUESTED:
             return []
-        msgs = await runtime._history_messages(client, entity, 5)
+        msgs = await guarded_history(client, entity, 5, after=before)
+        if runtime.STOP_REQUESTED or runtime.GUARD.paused:
+            return []
         new = [m for m in msgs if getattr(m, "id", 0) > before and not getattr(m, "out", False)
                and not runtime._COMPLETION_RECEIPT_RE.match(comments.message_text(m))]
         if new:
-            if runtime.RUN_ACTIVE and all(getattr(m, "photo", None) and not comments.message_text(m).strip()
-                                  and not getattr(m, "buttons", None) for m in new):
-                raise RuntimeError("SMM Kingdom a répondu par une image seule. Nouvelle lecture nécessaire.")
             return list(reversed(new))
+        if runtime.GUARD.resume_after > before:
+            return []
         await runtime._sleep_poll(runtime.POLL_INTERVAL if runtime.POLL_INTERVAL > 1.0 else float(interval))
     return []
 

@@ -102,11 +102,46 @@ def instagram_session_issue(url: str) -> str:
     path = urlparse(url).path.rstrip("/").casefold()
     if path.startswith("/accounts/login"):
         return "Instagram demande une reconnexion."
-    if path.startswith(("/challenge", "/checkpoint")):
+    if path.startswith(("/challenge", "/checkpoint", "/accounts/suspended", "/accounts/disabled", "/auth_platform/")):
         return "Instagram demande une vérification de sécurité."
     if path.startswith("/accounts/confirm"):
         return "Instagram demande de confirmer l’identité du compte."
     return ""
+
+
+_INSTAGRAM_WARNING = r"""() => {
+    const warnings = [
+        /automated (?:behaviou?r|activity)|(?:activité|comportement) automatisé/i,
+        /(?:restrict|limit) certain activity|(?:limitons|restreignons) certaines activités/i,
+        /we limit how often you can|nous limitons la fréquence|action (?:blocked|bloquée)/i,
+        /confirm (?:your identity|it['’]s you)|confirme[rz]? (?:votre identité|ton identité|que c['’]est)/i,
+        /suspicious login attempt|tentative de connexion suspecte|help us confirm you own this account/i,
+        /your account (?:has been |was |is )?(?:suspended|temporarily locked|restricted|compromised)/i,
+        /(?:votre|ton) compte (?:a été |est )?(?:suspendu|temporairement bloqué|restreint|compromis)/i,
+        /we suspended your account|nous avons suspendu (?:votre|ton) compte/i
+    ];
+    const selector = 'dialog,[role="dialog"],[role="alertdialog"],[role="alert"],[role="status"],'
+        + '[aria-live],h1,h2,[role="heading"],main,[role="main"]';
+    for (const el of document.querySelectorAll(selector)) {
+        if (!el.getClientRects().length || getComputedStyle(el).visibility !== 'visible'
+                || el.closest('article,[role="article"]') || el.querySelector('article,[role="article"]')) continue;
+        const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
+        if (warnings.some(rule => rule.test(text))) return true;
+        if (el.matches('dialog,[role="dialog"],[role="alertdialog"],[role="alert"]')
+                && /^(?:try again later|réessa(?:ie|yez) plus tard)\b/i.test(text)
+                && /(?:restrict|limit|activit|communaut|community|restreign)/i.test(text)) return true;
+    }
+    return false;
+}"""
+
+
+async def check_instagram_page(page) -> None:
+    """Ne remonter que des motifs fixes, jamais le contenu du compte."""
+    issue = instagram_session_issue(page.url)
+    if issue:
+        raise InstagramSessionChallenge(issue)
+    if await page.evaluate(_INSTAGRAM_WARNING) is True:
+        raise InstagramSessionChallenge("Instagram affiche un avertissement ou une demande de vérification.")
 
 
 def _profile_cookies(path: Path, domain: str, *, strict: bool = False):
@@ -279,9 +314,7 @@ async def instagram_username(prof: dict, *, cfg: dict, base: Path, strict: bool 
                 return unavailable("La page du profil ne s’est pas chargée en 15 secondes.")
             if not response:
                 return unavailable("La page du profil ne répond pas.")
-            issue = instagram_session_issue(page.url)
-            if issue:
-                raise InstagramSessionChallenge(issue)
+            await check_instagram_page(page)
             path = urlparse(page.url).path.rstrip("/")
             if not response.ok:
                 return unavailable(f"Instagram a répondu avec le code HTTP {response.status}.")
@@ -291,7 +324,9 @@ async def instagram_username(prof: dict, *, cfg: dict, base: Path, strict: bool 
             try:
                 handle = await page.wait_for_function(_INSTAGRAM_VIEWER, polling=200, timeout=5000)
             except PlaywrightTimeout:
+                await check_instagram_page(page)
                 return unavailable("Le pseudo n’est pas apparu en 5 secondes.")
+            await check_instagram_page(page)
             username = await handle.json_value()
             if not isinstance(username, str) or not re.fullmatch(r"[A-Za-z0-9_.]{1,30}", username):
                 return unavailable("Le pseudo lu sur Instagram est invalide.")

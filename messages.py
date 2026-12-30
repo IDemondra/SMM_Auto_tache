@@ -45,7 +45,7 @@ log = logging.getLogger("bot")
 _ACCOUNT_REVIEW = re.compile(r"^\W*account\s+@?([a-z0-9_.-]+)\s+is\s+(?:on|under|in)\s+review\b", re.I)
 _NO_TASKS = re.compile(r"\bno (?:active |available )?tasks\b", re.I)
 _FIX_ACCOUNT = re.compile(r"/fix_([a-z0-9_.-]+)\b", re.I)
-_STORY_REQUIRED = re.compile(r"new story is required|pending vip", re.I)
+_STORY_REQUIRED = re.compile(r"new (?:story|post) is required|pending vip", re.I)
 _ACCOUNT_HEADER = re.compile(r"\baccount\s+@?([a-z0-9_.-]+)", re.I)
 
 

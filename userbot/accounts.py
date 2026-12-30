@@ -9,9 +9,10 @@ from pathlib import Path
 from .. import automation, comments
 from .. import userbot as runtime
 from ..automation.profiles import InstagramLookupError
-from ..messages import SMM_AUTH_NETWORKS, flagged_account
-from .delivery import _require_access
+from ..messages import SMM_AUTH_NETWORKS
+from .guards import notify_owner
 from .parsing import _flatten_buttons
+from .storage import record_restriction
 
 
 def _network_domain(network: str | None = None) -> str | None:
@@ -90,9 +91,35 @@ def _profile_reference(number: int, prof: dict) -> str:
     return reference
 
 
+def suspend_instagram(prof: dict, reason: str, *, cfg: dict, base: Path) -> None:
+    key = automation.profile_key(prof)
+    runtime.BLOCKED_ACCOUNTS[key] = reason
+    if prof.get("session_verified") is False:
+        return
+    prof["session_verified"] = False
+    record_restriction(key, reason)
+    try:
+        automation._save_config(cfg, base)
+    except OSError as error:
+        runtime.log.warning("État de session non enregistré (%s)", type(error).__name__)
+
+
+async def pause_instagram(prof: dict, error: automation.InstagramSessionChallenge) -> None:
+    reason = automation.failure_reason(error)
+    suspend_instagram(prof, reason, cfg=runtime.CFG, base=runtime.BASE)
+    runtime.log.warning("Profil Instagram mis en pause. %s Reconnexion manuelle requise.", reason)
+    label = automation.profile_display(prof)
+    await notify_owner(
+        f"🔐 [SMM] {label} en pause. {reason}\n"
+        "Les autres profils restent disponibles. Pour réactiver celui-ci, arrête l’automatisation, "
+        "reconnecte ce compte dans 🔐 Authentification puis relance les tâches.")
+    if runtime.CONTROLLER_ID is not None:
+        await runtime._send_state_sync(runtime.CONTROLLER_ID)
+
+
 async def _profile_label(domain: str, prof: dict) -> str:
     if prof.get("session_verified") is False:
-        raise InstagramLookupError("Instagram n’a pas confirmé le compte. Reconnecte-le dans Chromium.")
+        raise InstagramLookupError("Instagram n’a pas confirmé le compte. Reconnecte-le dans Chromium.", retryable=False)
     label = str(prof.get("distributor_label") or "").strip()
     if domain == "instagram.com" and (prof.get("user_data_dir") or prof.get("cookies_file")):
         if not label:
@@ -115,13 +142,10 @@ async def _identify_profiles(domain: str, profiles: Iterable[tuple[int, dict]], 
         reference = _profile_reference(number, prof)
         try:
             key = _account_label_key(await _profile_label(domain, prof))
+        except automation.InstagramSessionChallenge as error:
+            await pause_instagram(prof, error)
+            continue
         except Exception as error:
-            if isinstance(error, automation.InstagramSessionChallenge):
-                prof["session_verified"] = False
-                try:
-                    automation._save_config(runtime.CFG, runtime.BASE)
-                except OSError as save_error:
-                    runtime.log.warning("État de session non enregistré (%s)", type(save_error).__name__)
             if isinstance(error, InstagramLookupError):
                 if not error.retryable:
                     runtime.log.info("%s ignoré. %s", reference, error)
@@ -157,48 +181,6 @@ async def _retry_profiles(labels: dict[str, str], retry: list[tuple[int, dict]])
     pending = retry.copy()
     retry.clear()
     await _identify_profiles("instagram.com", pending, labels, retry, retrying=True)
-
-
-def _remember_flagged(messages) -> dict[str, tuple[int, str]]:
-    """Traiter les alertes et les commandes de résolution dans l’ordre chronologique."""
-    active = {}
-    for msg in sorted(messages or (), key=lambda item: getattr(item, "id", 0)):
-        text = comments.message_text(msg)
-        if getattr(msg, "out", False):
-            for pseudo in re.findall(r"/fix_([\w.\-]+)", text, re.I):
-                key = pseudo.casefold()
-                runtime.FLAGGED_ACCOUNTS.discard(key)
-                active.pop(key, None)
-        elif (pseudo := flagged_account(text)):
-            runtime.FLAGGED_ACCOUNTS.add(pseudo)
-            active[pseudo] = (getattr(msg, "id", 0), text)
-    return active
-
-
-async def _process_flagged(messages) -> None:
-    active = _remember_flagged(messages)
-    for pseudo, (message_id, text) in active.items():
-        key = pseudo, message_id
-        if key not in runtime.FLAGGED_REPORTED:
-            runtime.FLAGGED_REPORTED.add(key)
-            await runtime.report_owner(f"⚠️ [SMM] Compte signalé par SMM Kingdom : @{pseudo}\n{text.strip()}")
-    if not runtime.RUN_ACTIVE or runtime.DRY_RUN or runtime.CLIENT is None or not (runtime.DISTRIBUTOR_ENTITY or runtime.DISTRIBUTOR_ID):
-        return
-    for pseudo, (message_id, _text) in active.items():
-        key = pseudo, message_id
-        if key in runtime.AUTO_FIX_SENT:
-            runtime.FLAGGED_ACCOUNTS.discard(pseudo)
-            continue
-        _require_access()
-        runtime.AUTO_FIX_SENT.add(key)
-        try:
-            await runtime.CLIENT.send_message(runtime.DISTRIBUTOR_ENTITY or runtime.DISTRIBUTOR_ID, f"/fix_{pseudo}")
-        except Exception as error:
-            runtime.AUTO_FIX_SENT.discard(key)
-            runtime.log.warning("Commande de résolution non envoyée (%s)", type(error).__name__)
-            continue
-        runtime.FLAGGED_ACCOUNTS.discard(pseudo)
-        runtime.log.info("Commande de résolution envoyée.")
 
 
 def _detected_distributor_accounts(messages, domain: str) -> list[str]:

@@ -14,9 +14,9 @@ from .accounts import (
     _is_account_prompt,
     _matching_accounts,
     _network_domain,
-    _process_flagged,
 )
 from .delivery import _button_index, _require_access, _send_task_action, _skip_task
+from .guards import _process_flagged, account_blocked
 from .parsing import extract_task_urls, guess_action, parse_reward
 from .proofs import _back_after_proof, _requests_proof, _send_proof
 from .storage import _discard_follow, _mark_validated, _pending_account, db_new_skip, db_new_task
@@ -46,9 +46,12 @@ async def on_message(msg, account=None) -> runtime.TaskResult | None:
 async def _handle_message(msg, account) -> runtime.TaskResult | None:
     _require_access()
     await _process_flagged([msg])
-    if getattr(msg, "out", False) or comments.standalone_text(msg):
-        return  # nos propres envois (navigation) : pas une tâche
+    if (runtime.GUARD.paused or account_blocked(account or runtime.SELECTED_ACCOUNT)
+            or (runtime.GUARD.resume_after and getattr(msg, "id", 0) <= runtime.GUARD.resume_after)):
+        return
     text = comments.message_text(msg) or getattr(msg, "caption", None) or ""
+    if getattr(msg, "out", False) or comments.standalone_text(msg) or runtime.flagged_account(text):
+        return
     urls = extract_task_urls(msg)
     if runtime.DRY_RUN:
         for url in urls:
@@ -108,7 +111,7 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
         return  # preuve/Complet ci-dessus : fin d'une tâche déjà exécutée, toujours traités
     if not urls and runtime.AUTO_NAVIGATE and not runtime.RUN_ACTIVE and runtime.CLIENT is not None:
         if "choose social network" in text.casefold():
-            await runtime.CLIENT.send_message(runtime.DISTRIBUTOR_ID, runtime.NETWORK.title())
+            await _send_task_action(runtime.CLIENT.send_message, runtime.DISTRIBUTOR_ID, runtime.NETWORK.title())
             runtime.log.info("Navigation auto : réseau %s choisi", runtime.NETWORK)
             return
         if _is_account_prompt(msg) and "from the list" not in text.casefold():
@@ -121,7 +124,7 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
                 if len(accounts) == 1 and not (runtime.RUN_ACTIVE or runtime.STOP_REQUESTED):
                     label = accounts[0]
                     runtime.SELECTED_ACCOUNT = profiles[_account_label_key(label)]
-                    await runtime.CLIENT.send_message(runtime.DISTRIBUTOR_ID, label)
+                    await _send_task_action(runtime.CLIENT.send_message, runtime.DISTRIBUTOR_ID, label)
                     runtime.log.info("Navigation auto : compte choisi")
                     return
     if urls:
@@ -146,7 +149,7 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
                     return await _skip_task(msg, action)
                 domain = _domain_for_url(url)
                 selected = account or _account_key_for(domain)
-                if domain == "instagram.com" and not selected:
+                if domain == "instagram.com" and (not selected or account_blocked(selected)):
                     continue
                 verify_follow = not db_new_task(msg.id, url, action, record=False)
                 if verify_follow:
@@ -157,6 +160,8 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
                 await automation.wait_between_tasks(runtime.LAST_FINISHED, runtime.CFG)
                 _require_access()
                 if runtime.STOP_REQUESTED:
+                    return
+                if runtime.GUARD.paused or account_blocked(selected):
                     return
                 comment_text, validation_message, text_message = None, msg, msg
                 if action == "comment":
@@ -177,6 +182,9 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
                         validation_message, url, action, single=len(urls) == 1,
                         account=selected, comment_text=comment_text, verify_follow=verify_follow, task_id=msg.id)
                     runtime.LAST_FINISHED = runtime.time.monotonic()
+                    if runtime.GUARD.paused or account_blocked(selected):
+                        _discard_follow(msg.id)
+                        return "failed"
                     if result == "skip" or (result == "failed" and runtime.RUN_ACTIVE):
                         return await _skip_task(msg, action, text_message)
                     if len(urls) == 1:
