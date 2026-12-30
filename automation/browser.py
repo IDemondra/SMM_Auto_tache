@@ -31,8 +31,11 @@ class TaskBrowser:
         self._stack = AsyncExitStack()
         self._page = None
         self._key = None
-        self._users = {key: name for name, key in profiles.items()}
+        self.set_profiles(profiles)
         self._observed = {}
+
+    def set_profiles(self, profiles: dict[str, str]) -> None:
+        self._users = {key: name for name, key in profiles.items()}
 
     async def check_user(self, prof):
         # Certaines pages ne publient pas le pseudo. Le profil et la session restent obligatoires.

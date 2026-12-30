@@ -82,11 +82,23 @@ def login_profile_for(url: str, cfg: dict, account: str | None = None) -> dict |
                  if _matches_domain(host, p["domain"]) and _matches_account(p, account)), None)
 
 
-def _profile_cookies(path: Path, domain: str):
+class InstagramLookupError(Exception):
+    """Motif de détection affichable sans exposer les données du navigateur."""
+
+    def __init__(self, reason: str, *, retryable: bool = True):
+        super().__init__(reason)
+        self.retryable = retryable
+
+
+def _profile_cookies(path: Path, domain: str, *, strict: bool = False):
     """Filtrer le même export pour le statut local et l'import Chromium."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
     except (OSError, ValueError, RecursionError):
+        if strict:
+            raise InstagramLookupError("Le fichier de session Instagram est illisible.") from None
         return
     cookies = data.get("cookies") if isinstance(data, dict) else data
     if not isinstance(cookies, list) or not domain:
@@ -144,8 +156,8 @@ async def _session_cookie_names(page, prof: dict) -> list:
     return [c.get("name") for c in cookies if c.get("name") in wanted]
 
 
-def _cookie_names_in_db(path: Path, domain: str) -> set:
-    """Noms des cookies Chromium du domaine et de ses sous-domaines."""
+def _cookie_names_in_db(path: Path, domain: str) -> set | None:
+    """Noms des cookies Chromium du domaine, ou None si la base est illisible."""
     if not domain:
         return set()
     try:
@@ -154,14 +166,15 @@ def _cookie_names_in_db(path: Path, domain: str) -> set:
                 "SELECT name FROM cookies WHERE host_key = ? COLLATE NOCASE OR host_key LIKE ?",
                 (domain, f"%.{domain}"))}
     except (OSError, sqlite3.Error):
-        return set()
+        return None
 
 
-def profile_session_cookie_names(prof: dict, base: Path) -> list:
+def profile_session_cookie_names(prof: dict, base: Path, *, strict: bool = False) -> list:
     """Cookies de session présents dans le profil local du réseau (aucune valeur lue)."""
     wanted = prof.get("session_cookies") or _SESSION_COOKIES
     domain = prof.get("domain", "")
     found: set = set()
+    unreadable = False
     data_dir = prof.get("user_data_dir")
     if data_dir:
         root = profile_path(base, data_dir)
@@ -172,13 +185,21 @@ def profile_session_cookie_names(prof: dict, base: Path) -> list:
             if path in seen or not path.is_file():
                 continue
             seen.add(path)
-            found.update(_cookie_names_in_db(path, domain))
+            names = _cookie_names_in_db(path, domain)
+            if names is None:
+                unreadable = True
+                continue
+            found.update(names)
             if all(name in found for name in wanted):
                 return list(wanted)
     rel = prof.get("cookies_file")
     if rel:
-        found.update(c["name"] for c in _profile_cookies(profile_path(base, rel), domain))
-    return [n for n in wanted if n in found]
+        cookies = _profile_cookies(profile_path(base, rel), domain, strict=strict and found.isdisjoint(wanted))
+        found.update(c["name"] for c in cookies)
+    session = [n for n in wanted if n in found]
+    if strict and unreadable and not session:
+        raise InstagramLookupError("La base de session Instagram est illisible ou verrouillée.")
+    return session
 
 
 # Le compte connecté (PolarisViewer) est distinct de l’auteur de la publication.
@@ -202,35 +223,65 @@ _INSTAGRAM_VIEWER = r"""() => {
 }"""
 
 
-async def instagram_username(prof: dict, *, cfg: dict, base: Path) -> str:
+async def instagram_username(prof: dict, *, cfg: dict, base: Path, strict: bool = False) -> str:
     """Lit uniquement le pseudo du compte actif sur la page d’édition du profil."""
-    if not runtime.profile_session_cookie_names(prof, base):
+    def unavailable(reason: str, *, retryable: bool = True) -> str:
+        if strict:
+            raise InstagramLookupError(reason, retryable=retryable)
         return ""
+
+    if not runtime.profile_session_cookie_names(prof, base, strict=strict):
+        return unavailable("Aucune session Instagram détectée.", retryable=False)
     launch_kw = _launch_kw(cfg)
+    from playwright.async_api import Error as PlaywrightError
     from playwright.async_api import TimeoutError as PlaywrightTimeout
     from playwright.async_api import async_playwright
 
     data_dir = prof.get("user_data_dir")
     async with async_playwright() as pw:
-        ctx = await pw.chromium.launch_persistent_context(
-            str(profile_path(base, data_dir)) if data_dir else "", **launch_kw, **_context_kw(cfg))
+        ctx = None
+        failure = "Impossible d’ouvrir le profil dans le navigateur."
         try:
+            ctx = await pw.chromium.launch_persistent_context(
+                str(profile_path(base, data_dir)) if data_dir else "", **launch_kw, **_context_kw(cfg))
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+            failure = "Impossible de charger la session Instagram."
             await runtime._load_cookies(page, prof, base)
-            response = await page.goto("https://www.instagram.com/accounts/edit/",
-                                       wait_until="domcontentloaded", timeout=15000)
-            if (not response or not response.ok
-                    or web_host(page.url, secure=True) not in ("instagram.com", "www.instagram.com")
-                    or urlparse(page.url).path.rstrip("/") != "/accounts/edit"):
-                return ""
+            failure = "Impossible de charger la page du profil Instagram."
+            try:
+                response = await page.goto("https://www.instagram.com/accounts/edit/",
+                                           wait_until="domcontentloaded", timeout=15000)
+            except PlaywrightTimeout:
+                return unavailable("La page du profil ne s’est pas chargée en 15 secondes.")
+            if not response:
+                return unavailable("La page du profil ne répond pas.")
+            if web_host(page.url, secure=True) not in ("instagram.com", "www.instagram.com"):
+                return unavailable("La page du profil a redirigé vers un autre site.")
+            path = urlparse(page.url).path.rstrip("/")
+            if path.startswith("/accounts/login"):
+                return unavailable("Instagram demande une reconnexion.")
+            if path.startswith(("/challenge", "/checkpoint")):
+                return unavailable("Instagram demande une vérification.")
+            if not response.ok:
+                return unavailable(f"Instagram a répondu avec le code HTTP {response.status}.")
+            if path != "/accounts/edit":
+                return unavailable("Instagram a redirigé vers une autre page.")
+            failure = "Lecture du pseudo interrompue dans le navigateur."
             try:
                 handle = await page.wait_for_function(_INSTAGRAM_VIEWER, polling=200, timeout=5000)
             except PlaywrightTimeout:
-                return ""
+                return unavailable("Le pseudo n’est pas apparu en 5 secondes.")
             username = await handle.json_value()
-            return username if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_.]{1,30}", username) else ""
+            if not isinstance(username, str) or not re.fullmatch(r"[A-Za-z0-9_.]{1,30}", username):
+                return unavailable("Le pseudo lu sur Instagram est invalide.")
+            return username
+        except PlaywrightError:
+            if not strict:
+                raise
+            raise InstagramLookupError(failure) from None
         finally:
-            await ctx.close()
+            if ctx is not None:
+                await ctx.close()
 
 
 def _save_config(cfg: dict, base: Path) -> None:

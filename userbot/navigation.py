@@ -58,7 +58,7 @@ def _resume_follow(recent, profiles):
 
 
 async def _navigate(client, entity, network: str, timeout: float, interval: float, exclude_labels,
-                    profiles=None, previous_candidates=()):
+                    profiles=None, previous_candidates=(), account_menu=None):
     if runtime.DRY_RUN:
         raise RuntimeError("Envoi bloqué en lecture seule.")
     domain = _network_domain(network)
@@ -115,13 +115,12 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     detected = _detected_distributor_accounts(step1, domain)
     buttons = next((labels for msg in reversed(step2) if (labels := _account_buttons(msg))), [])
     available = buttons or detected
-    if latest_status == "review" or (latest_status == "empty" and not step2):
-        available = list(previous_candidates)
-    if (not step1 and not available and domain == current_network == "instagram.com"
-            and step2 and _is_account_prompt(step2[-1])):
-        # Le clavier de réponse peut rester actif sans être joint au nouveau message.
-        available = list(previous_candidates)
-    candidates = _matching_accounts(available, profiles, domain)
+    # Le clavier peut rester actif sans être joint au nouveau message.
+    reuse = (latest_status == "review" or (latest_status == "empty" and not step2)
+             or (not step1 and domain == current_network == "instagram.com"
+                 and step2 and _is_account_prompt(step2[-1])))
+    candidates = _matching_accounts(available, profiles, domain, menu=account_menu,
+                                    previous=previous_candidates if reuse else None)
     excluded = {_account_label_key(label) for label in exclude_labels}
     if runtime.RUN_ACTIVE and len(candidates) > 1:
         if not excluded:

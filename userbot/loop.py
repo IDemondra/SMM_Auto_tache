@@ -9,10 +9,12 @@ from .. import userbot as runtime
 from ..messages import automation_summary, distributor_account_status
 from .accounts import (
     _NO_AVAILABLE_ACCOUNT,
+    AccountMenu,
     _account_label_key,
     _is_account_prompt,
     _network_domain,
     _process_flagged,
+    _retry_profiles,
 )
 from .delivery import _note_flood_wait, _require_access, _skip_task
 from .parsing import extract_task_urls
@@ -79,11 +81,25 @@ async def _run_steps(steps, entity) -> list:
     return []
 
 
+async def _next_round(reason: str, tried: set[str], profiles: dict[str, str],
+                      retry: list[tuple[int, dict]]) -> None:
+    delay = random.randint(20, 60)
+    runtime.log.info("%s Pause de %d s avant le prochain passage.", reason, delay)
+    await runtime._wait_while_running(delay)
+    tried.clear()
+    if retry and runtime.RUN_ACTIVE and not runtime.STOP_REQUESTED and runtime.CLIENT is not None:
+        async with runtime.TASK_LOCK:
+            _require_access()
+            await _retry_profiles(profiles, retry)
+            runtime.RUN_BROWSER.set_profiles(profiles)
+
+
 async def _automation_loop(controller: int) -> None:
     """Boucle précise : RUN_TARGET tâches exactement, ou sans limite si RUN_TARGET vaut 0."""
     from telethon.errors import FloodWaitError
 
     tried: set[str] = set()
+    retry = []
     continuation = []
     last_account, last_candidates = "", []
     reason = "Aucune nouvelle tâche reçue chez le distributeur."
@@ -94,22 +110,27 @@ async def _automation_loop(controller: int) -> None:
             return
         domain = _network_domain()
         async with runtime.TASK_LOCK:
-            profiles = await runtime._rotation_profiles(domain)
-        if domain == "instagram.com" and not profiles:
-            reason = _NO_AVAILABLE_ACCOUNT
-            return
+            profiles = await runtime._rotation_profiles(domain, retry=retry)
         runtime.RUN_BROWSER = automation.TaskBrowser(profiles)
+        account_menu = AccountMenu()
         runtime.FLAGGED_ACCOUNTS.clear()
         runtime.AUTO_FIX_SENT.clear()
         while runtime.RUN_ACTIVE and not runtime.STOP_REQUESTED and (not runtime.RUN_TARGET or runtime.RUN_DONE < runtime.RUN_TARGET):
             _require_access()
+            if domain == "instagram.com" and not profiles:
+                if not retry:
+                    reason = _NO_AVAILABLE_ACCOUNT
+                    break
+                await _next_round("Détection des comptes en attente.", tried, profiles, retry)
+                continue
             if continuation:
                 prompts, steps, chosen, candidates = [], continuation, "", []
                 continuation = []
             else:
                 try:
                     (_, prompts, steps), chosen, candidates = await runtime._navigate(
-                        runtime.CLIENT, entity, runtime.NETWORK, 20, 1, tried, profiles=profiles, previous_candidates=last_candidates)
+                        runtime.CLIENT, entity, runtime.NETWORK, 20, 1, tried, profiles=profiles,
+                        previous_candidates=last_candidates, account_menu=account_menu)
                 except FloodWaitError as error:
                     runtime.SELECTED_ACCOUNT = None
                     _note_flood_wait(error.seconds)
@@ -124,11 +145,8 @@ async def _automation_loop(controller: int) -> None:
             if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
                 break
             if domain == "instagram.com" and not candidates and any(_is_account_prompt(msg) for msg in prompts):
-                if runtime.RUN_DONE or last_candidates:
-                    delay = random.randint(20, 60)
-                    runtime.log.info("Aucun compte disponible pour le moment. Pause de %d s avant le prochain passage.", delay)
-                    await runtime._wait_while_running(delay)
-                    tried.clear()
+                if runtime.RUN_DONE or last_candidates or retry:
+                    await _next_round("Aucun compte disponible pour le moment.", tried, profiles, retry)
                     runtime.FLAGGED_ACCOUNTS.clear()
                     continue
                 reason = _NO_AVAILABLE_ACCOUNT
@@ -139,9 +157,9 @@ async def _automation_loop(controller: int) -> None:
                 unavailable = next((status for msg in steps
                                     if (status := distributor_account_status(comments.message_text(msg), chosen))), None)
                 if unavailable:
-                    if unavailable == "review":
-                        runtime.log.info("Compte en vérification chez SMM Kingdom. Passage au compte suivant.")
-                    elif unavailable == "flagged":
+                    key = profiles.get(_account_label_key(chosen))
+                    account_menu.report_status(key, unavailable)
+                    if unavailable == "flagged":
                         await _process_flagged(steps)
                     steps = []
             continuation = await _run_steps(steps, entity)
@@ -154,10 +172,7 @@ async def _automation_loop(controller: int) -> None:
             runtime.SELECTED_ACCOUNT = None
             candidates = candidates or last_candidates
             if candidates and all(_account_label_key(label) in tried for label in candidates):
-                delay = random.randint(20, 60)
-                runtime.log.info("Tour terminé. Pause de %d s avant le prochain passage.", delay)
-                await runtime._wait_while_running(delay)
-                tried.clear()
+                await _next_round("Tour terminé.", tried, profiles, retry)
             elif not chosen:
                 await runtime._sleep_poll(max(1.0, runtime.POLL_INTERVAL))
     except asyncio.CancelledError:

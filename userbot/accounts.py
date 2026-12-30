@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterable
+from pathlib import Path
 
 from .. import automation, comments
 from .. import userbot as runtime
+from ..automation.profiles import InstagramLookupError
 from ..messages import SMM_AUTH_NETWORKS, flagged_account
 from .delivery import _require_access
 from .parsing import _flatten_buttons
@@ -67,34 +70,85 @@ def _account_buttons(msg) -> list[str]:
             and label.casefold() not in ("back", "retour", "vip", "transfer")]
 
 
-async def _rotation_profiles(domain: str | None) -> dict[str, str]:
+async def _rotation_profiles(domain: str | None, *,
+                             retry: list[tuple[int, dict]] | None = None) -> dict[str, str]:
     """Associe les pseudos du distributeur aux profils navigateur locaux."""
-    if not domain:
-        return {}
-    forced = _account_label_key(os.getenv("SMM_ACCOUNT_USERNAME", ""))
     labels: dict[str, str] = {}
-    for prof in automation.profiles_for_domain(domain, runtime.CFG):
-        label = str(prof.get("distributor_label") or "").strip()
-        if domain == "instagram.com" and (prof.get("user_data_dir") or prof.get("cookies_file")):
-            if label:
-                if not automation.profile_session_cookie_names(prof, runtime.BASE):
-                    continue
-            else:
-                try:
-                    label = await automation.instagram_username(prof, cfg=runtime.CFG, base=runtime.BASE)
-                except Exception as error:
-                    runtime.log.warning("Pseudo Instagram indisponible (%s)", type(error).__name__)
-                if not label:
-                    continue
-        if not label:
-            label = next((str(prof[key]).strip() for key in ("label", "account", "username")
-                          if str(prof.get(key) or "").strip()), "")
-        key = _account_label_key(label)
-        if key and (not forced or key == forced):
-            labels.setdefault(key, automation.profile_key(prof))
-            if forced:
-                break
+    if not domain:
+        return labels
+    profiles = automation.profiles_for_domain(domain, runtime.CFG)
+    await _identify_profiles(domain, enumerate(profiles, 1), labels, retry)
     return labels
+
+
+def _profile_reference(number: int, prof: dict) -> str:
+    # Les dossiers personnalisés peuvent contenir un pseudo ou un chemin privé.
+    folder = Path(str(prof.get("user_data_dir") or "")).name
+    reference = f"Profil Instagram n°{number}"
+    if re.fullmatch(r"instagram-compte[0-9]+(?:-[0-9]+)?", folder):
+        return f"{reference} ({folder})"
+    return reference
+
+
+async def _profile_label(domain: str, prof: dict) -> str:
+    label = str(prof.get("distributor_label") or "").strip()
+    if domain == "instagram.com" and (prof.get("user_data_dir") or prof.get("cookies_file")):
+        if not label:
+            username = await automation.instagram_username(prof, cfg=runtime.CFG, base=runtime.BASE, strict=True)
+            if not username:
+                raise InstagramLookupError("Instagram n’a renvoyé aucun pseudo.")
+            return username
+        if not automation.profile_session_cookie_names(prof, runtime.BASE, strict=True):
+            raise InstagramLookupError("Aucune session Instagram détectée.", retryable=False)
+    return label or next((str(prof[key]).strip() for key in ("label", "account", "username")
+                          if str(prof.get(key) or "").strip()), "")
+
+
+async def _identify_profiles(domain: str, profiles: Iterable[tuple[int, dict]], labels: dict[str, str],
+                             retry: list[tuple[int, dict]] | None, *, retrying: bool = False) -> None:
+    forced = _account_label_key(os.getenv("SMM_ACCOUNT_USERNAME", ""))
+    for number, prof in profiles:
+        if retry is not None and runtime.STOP_REQUESTED:
+            break
+        reference = _profile_reference(number, prof)
+        try:
+            key = _account_label_key(await _profile_label(domain, prof))
+        except Exception as error:
+            if isinstance(error, InstagramLookupError):
+                if not error.retryable:
+                    runtime.log.info("%s ignoré. %s", reference, error)
+                    continue
+                reason = str(error)
+            elif isinstance(error, TimeoutError):
+                reason = "Le délai de lecture du pseudo est dépassé."
+            else:
+                reason = f"Lecture du pseudo impossible ({type(error).__name__})."
+            if retry is not None:
+                retry.append((number, prof))
+                reason += " Nouvelle tentative au prochain tour."
+            runtime.log.warning("%s ignoré. %s", reference, reason)
+            continue
+        if not key:
+            runtime.log.info("%s ignoré. Aucun pseudo configuré.", reference)
+        elif forced and key != forced:
+            runtime.log.info("%s ignoré. SMM_ACCOUNT_USERNAME impose un autre compte.", reference)
+        elif key in labels:
+            runtime.log.info("%s ignoré. Ce pseudo est déjà utilisé par un autre profil.", reference)
+        else:
+            labels[key] = automation.profile_key(prof)
+            if retrying:
+                runtime.log.info("%s de nouveau disponible. Pseudo identifié.", reference)
+            if forced:
+                if retry is not None:
+                    retry.clear()
+                break
+
+
+async def _retry_profiles(labels: dict[str, str], retry: list[tuple[int, dict]]) -> None:
+    """Seuls les profils non identifiés sont rouverts, une fois par tour."""
+    pending = retry.copy()
+    retry.clear()
+    await _identify_profiles("instagram.com", pending, labels, retry, retrying=True)
 
 
 def _remember_flagged(messages) -> dict[str, tuple[int, str]]:
@@ -167,9 +221,48 @@ def _detected_distributor_accounts(messages, domain: str) -> list[str]:
     return list(found.values())
 
 
-def _matching_accounts(labels, profiles, domain) -> list[str]:
+class AccountMenu:
+    """Conserve le dernier clavier reçu pendant une seule série, avant filtrage local."""
+
+    def __init__(self):
+        self.offered: list[str] = []
+        self._ignored: dict[str, str] = {}
+        self._references = {
+            automation.profile_key(prof): _profile_reference(number, prof)
+            for number, prof in enumerate(automation.profiles_for_domain("instagram.com", runtime.CFG), 1)
+        }
+
+    def report_status(self, key: str | None, status: str) -> None:
+        reason = {
+            "empty": "aucune tâche disponible chez SMM Kingdom",
+            "review": "compte en vérification chez SMM Kingdom",
+            "flagged": "compte signalé par SMM Kingdom",
+        }.get(status)
+        if reason:
+            runtime.log.info("%s ignoré pour ce tour, %s.", self._references.get(key, "Compte Instagram"), reason)
+
+    def remember(self, labels: Iterable[str], profiles: dict[str, str]) -> None:
+        self.offered = list(labels)
+        offered = {_account_label_key(label) for label in self.offered}
+        ignored = {}
+        for label, key in profiles.items():
+            if label in runtime.FLAGGED_ACCOUNTS:
+                ignored[key] = "Compte signalé par SMM Kingdom."
+            elif label not in offered:
+                ignored[key] = "Le pseudo est absent du menu SMM Kingdom."
+        for key, reason in ignored.items():
+            if reason != self._ignored.get(key):
+                runtime.log.info("%s ignoré. %s", self._references.get(key, "Compte Instagram"), reason)
+        self._ignored = ignored
+
+
+def _matching_accounts(labels, profiles, domain, *, menu=None, previous=None) -> list[str]:
     if domain != "instagram.com":
         return []
+    if not labels and previous is not None:
+        labels = (menu.offered if menu else []) or previous
+    if labels and menu is not None:
+        menu.remember(labels, profiles)
     matches = {}
     for label in labels:
         key = _account_label_key(label)

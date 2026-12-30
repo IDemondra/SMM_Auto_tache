@@ -210,7 +210,9 @@ Dans **🤖 Automatisation SMM**, tu peux consulter tes statistiques. **Arrêter
 
 ## Automatisation Instagram
 
-En lançant l’automatisation, le compagnon relève les pseudos des comptes connectés dans les profils navigateur locaux. Seuls les pseudos également enregistrés chez [SMM Kingdom](https://t.me/SmmKingdomTasksBot) sont utilisés : un compte présent d’un seul côté est ignoré. Si aucun pseudo n’est commun, l’automatisation se termine normalement avec le bilan « Aucun compte Instagram disponible. » Si le distributeur attend déjà un compte, le compagnon reprend à cet écran. Pour un libellé personnalisé, renseigne `distributor_label` dans le profil ou utilise `SMM_ACCOUNT_USERNAME` pour épingler un compte ; le pseudo épinglé doit alors correspondre à un profil connecté.
+Au démarrage, le compagnon relève les pseudos des comptes Instagram connectés sur cet appareil. Il utilise ceux que propose aussi [SMM Kingdom](https://t.me/SmmKingdomTasksBot). Si le distributeur attend déjà un compte, le compagnon reprend à cet écran. Pour associer un profil à un libellé précis du menu, renseigne `distributor_label`. Pour épingler un compte connecté, indique son pseudo dans `SMM_ACCOUNT_USERNAME`.
+
+La console indique pourquoi un profil est ignoré et donne son numéro dans l’ordre des profils Instagram de `data/config.json`. Si la lecture du pseudo échoue, le compagnon réessaie uniquement les profils concernés au début du tour suivant, même si aucun pseudo n’a pu être lu. Si la session est absente, reconnecte le compte. Au démarrage, si aucun compte ne correspond au menu et qu’aucune détection n’est en attente, le bilan indique « Aucun compte Instagram disponible. »
 
 Dans **🔐 Authentification**, les comptes connectés apparaissent un par ligne, comme dans **📊 Mon statut**. Si un compte doit être reconnecté, touche le bouton qui porte son pseudo.
 
