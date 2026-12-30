@@ -1506,6 +1506,13 @@ async def _automation_loop(controller: int) -> None:
             if STOP_REQUESTED or not RUN_ACTIVE:
                 break
             if domain == "instagram.com" and not candidates and any(_is_account_prompt(msg) for msg in prompts):
+                if RUN_DONE or last_candidates:
+                    delay = random.randint(20, 60)
+                    log.info("Aucun compte disponible pour le moment. Pause de %d s avant le prochain passage.", delay)
+                    await _wait_while_running(delay)
+                    tried.clear()
+                    FLAGGED_ACCOUNTS.clear()
+                    continue
                 reason = _NO_AVAILABLE_ACCOUNT
                 break
             if chosen:
