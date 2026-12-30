@@ -1,0 +1,309 @@
+"""Profils, cookies et comptes des réseaux sociaux."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from contextlib import closing
+from itertools import chain
+from pathlib import Path
+from urllib.parse import urlparse
+
+from .. import automation as runtime
+from ..config.paths import profile_path
+from .chromium import _context_kw, _launch_kw
+from .links import _matches_domain, web_host
+
+_SESSION_COOKIES = ("sessionid",)
+
+
+def _domain_core(domain: str) -> str:
+    return str(domain or "").lower().removeprefix("www.").removesuffix(".com")
+
+
+def valid_profile_name(name: str) -> bool:
+    # Le pseudo non vide sert aussi de nom de dossier et doit tenir dans un bouton Telegram.
+    return bool(re.fullmatch(r"[\w.-]*[\w-]", name) and len(f"authclient:instagram.com:{name}".encode()) <= 64)
+
+
+def profile_account_id(prof: dict) -> str:
+    """Identifiant de compte du profil : champ `account`, sinon le domaine nu."""
+    account = str(prof.get("account") or "").strip().lstrip("@").casefold()
+    return account or _domain_core(prof.get("domain", ""))
+
+
+def profile_key(prof: dict) -> str:
+    """Clé stable d'un profil : domaine seul (historique) ou domaine:compte."""
+    domain = str(prof.get("domain", "")).lower()
+    account = str(prof.get("account") or "").strip().lstrip("@").casefold()
+    return f"{domain}:{account}" if account and domain else domain
+
+
+def profile_display(prof: dict, label: str | None = None) -> str:
+    """Nom affichable : « Instagram » ou « Instagram @alice » si compte nommé."""
+    base = label or _domain_core(prof.get("domain", "")).title()
+    handle = str(prof.get("label") or prof.get("account") or "").strip().lstrip("@")
+    return f"{base} @{handle}" if handle else base
+
+
+def profiles_for_domain(domain: str, cfg: dict) -> list:
+    """Tous les profils d'un domaine (plusieurs comptes possibles), dans l'ordre de config."""
+    wanted = _domain_core(domain)
+    return [p for p in cfg.get("logins", [])
+            if _domain_core(p.get("domain", "")) == wanted]
+
+
+def _matches_account(prof: dict, account: str | None) -> bool:
+    if not account:
+        return True
+    wanted = str(account).strip().lstrip("@").casefold()
+    return wanted in (profile_key(prof).casefold(), profile_account_id(prof),
+                      str(prof.get("label") or "").strip().lstrip("@").casefold())
+
+
+def find_login_profile(query: str, cfg: dict, account: str | None = None) -> dict | None:
+    if "://" in query:
+        return login_profile_for(query, cfg, account=account)
+    q = str(query or "").strip()
+    if ":" in q and "." in q.split(":", 1)[0]:
+        domain, wanted = q.split(":", 1)
+        return find_login_profile(domain, cfg, account=wanted)
+    q = q.lower().removeprefix("www.")
+    for p in cfg.get("logins", []):
+        dom = str(p.get("domain", "")).lower()
+        if dom and q in (dom, _domain_core(dom)) and _matches_account(p, account):
+            return p
+    return None
+
+
+def login_profile_for(url: str, cfg: dict, account: str | None = None) -> dict | None:
+    host = web_host(url, secure=True)
+    return next((p for p in cfg.get("logins", [])
+                 if _matches_domain(host, p["domain"]) and _matches_account(p, account)), None)
+
+
+def _profile_cookies(path: Path, domain: str):
+    """Filtrer le même export pour le statut local et l'import Chromium."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return
+    cookies = data.get("cookies") if isinstance(data, dict) else data
+    if not isinstance(cookies, list) or not domain:
+        return
+    target = domain.lower()
+    for cookie in cookies:
+        if not isinstance(cookie, dict) or not isinstance(cookie.get("name"), str):
+            continue
+        url = cookie.get("url")
+        if url is not None and (not isinstance(url, str) or not _matches_domain(web_host(url, secure=True), target)):
+            continue
+        host = str(cookie.get("domain") or "").lstrip(".").lower()
+        if host:
+            if not (_matches_domain(host, target) or ("." in host and target.endswith("." + host))):
+                continue
+        elif not url:
+            continue
+        yield cookie
+
+
+def _normalize_cookies(cookies) -> list:
+    """Cookies exportés (extension navigateur ou DevTools) -> format Playwright."""
+    out = []
+    for c in cookies:
+        if not isinstance(c.get("value"), str) or not (c.get("url") or c.get("path")):
+            continue
+        item = {k: c[k] for k in ("name", "value", "url", "domain", "path",
+                                  "expires", "httpOnly", "secure", "sameSite") if k in c}
+        if "expires" not in item and "expirationDate" in c:
+            item["expires"] = c["expirationDate"]
+        out.append(item)
+    return out
+
+
+async def _load_cookies(page, prof: dict, base: Path) -> bool:
+    """Charge sessions/<réseau>_cookies.json (exportés depuis ton navigateur connecté)."""
+    rel = prof.get("cookies_file")
+    if not rel:
+        return False
+    cookies = _normalize_cookies(_profile_cookies(profile_path(base, rel), prof.get("domain", "")))
+    if not cookies:
+        return False
+    await page.context.add_cookies(cookies)
+    runtime.log.info("Cookies importés pour %s (%s cookies)", prof.get("domain"), len(cookies))
+    return True
+
+
+async def _session_cookie_names(page, prof: dict) -> list:
+    """Noms des cookies de session présents pour ce domaine (valeurs jamais lues)."""
+    wanted = prof.get("session_cookies") or _SESSION_COOKIES
+    try:
+        cookies = await page.context.cookies(f"https://{prof.get('domain', '')}")
+    except Exception:
+        return []
+    return [c.get("name") for c in cookies if c.get("name") in wanted]
+
+
+def _cookie_names_in_db(path: Path, domain: str) -> set:
+    """Noms des cookies Chromium du domaine et de ses sous-domaines."""
+    if not domain:
+        return set()
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as con:
+            return {row[0] for row in con.execute(
+                "SELECT name FROM cookies WHERE host_key = ? COLLATE NOCASE OR host_key LIKE ?",
+                (domain, f"%.{domain}"))}
+    except (OSError, sqlite3.Error):
+        return set()
+
+
+def profile_session_cookie_names(prof: dict, base: Path) -> list:
+    """Cookies de session présents dans le profil local du réseau (aucune valeur lue)."""
+    wanted = prof.get("session_cookies") or _SESSION_COOKIES
+    domain = prof.get("domain", "")
+    found: set = set()
+    data_dir = prof.get("user_data_dir")
+    if data_dir:
+        root = profile_path(base, data_dir)
+        # Essayer les chemins usuels avant de parcourir le cache du navigateur.
+        usual = (root / "Default/Network/Cookies", root / "Default/Cookies", root / "Network/Cookies")
+        seen = set()
+        for path in chain(usual, root.rglob("Cookies")):
+            if path in seen or not path.is_file():
+                continue
+            seen.add(path)
+            found.update(_cookie_names_in_db(path, domain))
+            if all(name in found for name in wanted):
+                return list(wanted)
+    rel = prof.get("cookies_file")
+    if rel:
+        found.update(c["name"] for c in _profile_cookies(profile_path(base, rel), domain))
+    return [n for n in wanted if n in found]
+
+
+# Le compte connecté (PolarisViewer) est distinct de l’auteur de la publication.
+_INSTAGRAM_VIEWER = r"""() => {
+    for (const script of document.querySelectorAll('script[type="application/json"]')) {
+        if (!script.textContent.includes('"PolarisViewer"')) continue;
+        let pending;
+        try { pending = [JSON.parse(script.textContent)]; }
+        catch { continue; }
+        while (pending.length) {
+            const node = pending.pop();
+            if (!node || typeof node !== "object") continue;
+            if (Array.isArray(node) && node[0] === "PolarisViewer" && node[2]?.data?.username)
+                return node[2].data.username;
+            for (const value of Object.values(node)) pending.push(value);
+        }
+    }
+    if (!/^\/accounts\/edit\/?$/.test(location.pathname)) return "";
+    const field = document.querySelector('input[name="username"]');
+    return field?.form?.querySelector('input[type="password"]') ? "" : field?.value;
+}"""
+
+
+async def instagram_username(prof: dict, *, cfg: dict, base: Path) -> str:
+    """Lit uniquement le pseudo du compte actif sur la page d’édition du profil."""
+    if not runtime.profile_session_cookie_names(prof, base):
+        return ""
+    launch_kw = _launch_kw(cfg)
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+    from playwright.async_api import async_playwright
+
+    data_dir = prof.get("user_data_dir")
+    async with async_playwright() as pw:
+        ctx = await pw.chromium.launch_persistent_context(
+            str(profile_path(base, data_dir)) if data_dir else "", **launch_kw, **_context_kw(cfg))
+        try:
+            page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+            await runtime._load_cookies(page, prof, base)
+            response = await page.goto("https://www.instagram.com/accounts/edit/",
+                                       wait_until="domcontentloaded", timeout=15000)
+            if (not response or not response.ok
+                    or web_host(page.url, secure=True) not in ("instagram.com", "www.instagram.com")
+                    or urlparse(page.url).path.rstrip("/") != "/accounts/edit"):
+                return ""
+            try:
+                handle = await page.wait_for_function(_INSTAGRAM_VIEWER, polling=200, timeout=5000)
+            except PlaywrightTimeout:
+                return ""
+            username = await handle.json_value()
+            return username if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_.]{1,30}", username) else ""
+        finally:
+            await ctx.close()
+
+
+def _save_config(cfg: dict, base: Path) -> None:
+    """Sauvegarde la config locale (sans secrets en mémoire) dans config.json."""
+    path = base / "config.json"
+    data = {key: value for key, value in cfg.items() if not key.startswith("_")}
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def save_instagram_profile(prof: dict, *, cfg: dict, base: Path) -> dict:
+    """Enregistre un profil temporaire seulement après confirmation de sa session."""
+    profiles = cfg.get("logins", [])
+    if not any(p is prof for p in profiles):
+        profiles = [*profiles, prof]
+    runtime._save_config({**cfg, "logins": profiles}, base)
+    cfg["logins"] = profiles
+    return prof
+
+
+def ensure_instagram_profile(label: str | None = None, *, cfg: dict, base: Path,
+                             persist: bool = True) -> dict:
+    """Profil Instagram demandé, créé et sauvegardé s'il n'existe pas encore (sans limite de nombre)."""
+    wanted = (label or "").strip().lstrip("@")
+    if label is not None and not valid_profile_name(wanted):
+        raise ValueError("Pseudo Instagram invalide.")
+    prof = find_login_profile("instagram.com", cfg, account=wanted or None) if wanted else None
+    if prof is not None:
+        return prof
+    profs = runtime.profiles_for_domain("instagram.com", cfg)
+    template = next((p for p in profs if p.get("user_data_dir")), profs[0] if profs else None)
+    if template is None:
+        raise RuntimeError("Aucun profil Instagram modèle dans la configuration.")
+    if not wanted:
+        taken = {profile_account_id(p) for p in profs}
+        number = 2
+        while f"compte{number}" in taken or profile_path(base, f"sessions/instagram-compte{number}").exists():
+            number += 1
+        wanted = f"compte{number}"
+    folder = f"sessions/instagram-{wanted}"
+    existing_dirs = {p.get("user_data_dir") for p in cfg.get("logins", [])}
+    base_folder, suffix = folder, 2
+    while folder in existing_dirs:
+        folder = f"{base_folder}-{suffix}"
+        suffix += 1
+    prof = {k: v for k, v in template.items() if k not in ("label", "username", "distributor_label")}
+    prof["account"] = wanted
+    prof["user_data_dir"] = folder
+    prof["cookies_file"] = f"{folder}_cookies.json"
+    env_base = re.sub(r"[^A-Z0-9]+", "_", wanted.upper()).strip("_") or "COMPTE"
+    prof["env_user"] = f"IG_{env_base}_USERNAME"
+    prof["env_pass"] = f"IG_{env_base}_PASSWORD"
+    return save_instagram_profile(prof, cfg=cfg, base=base) if persist else prof
+
+
+async def rename_generic_instagram_profile(prof: dict, *, cfg: dict, base: Path) -> str:
+    """Renomme un profil compteN créé à la volée avec le pseudo réellement connecté."""
+    if _domain_core(prof.get("domain", "")) != "instagram" \
+            or not re.fullmatch(r"compte\d+", str(prof.get("account") or ""), re.I):
+        return ""
+    try:
+        detected = await runtime.instagram_username(prof, cfg=cfg, base=base)
+    except Exception:
+        return ""
+    if not detected or detected.casefold() == str(prof["account"]).casefold():
+        return ""
+    if any(other is not prof and profile_account_id(other) == detected.casefold()
+           for other in runtime.profiles_for_domain("instagram.com", cfg)):
+        return ""
+    profiles = cfg.get("logins", [])
+    if any(p is prof for p in profiles):
+        updated = [{**p, "account": detected} if p is prof else p for p in profiles]
+        runtime._save_config({**cfg, "logins": updated}, base)
+    prof["account"] = detected
+    return detected

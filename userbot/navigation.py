@@ -1,0 +1,149 @@
+"""Sélection d’un réseau et d’un compte dans les menus du distributeur."""
+from __future__ import annotations
+
+import random
+
+from .. import comments
+from .. import userbot as runtime
+from ..messages import distributor_account_status
+from .accounts import (
+    _account_buttons,
+    _account_label_key,
+    _detected_distributor_accounts,
+    _is_account_prompt,
+    _matching_accounts,
+    _network_domain,
+    _process_flagged,
+)
+from .delivery import _skip_task
+from .parsing import extract_task_urls
+from .proofs import _requests_proof
+from .storage import _discard_follow, _pending_account, db_new_skip, db_new_task
+
+
+def _resume_follow(recent, profiles):
+    """Une relance du menu ou une image sans légende peut masquer le Follow encore ouvert."""
+    reminder = False
+    for i, msg in enumerate(recent):  # du plus récent au plus ancien
+        text = comments.message_text(msg).strip()
+        if getattr(msg, "out", False):
+            if text in ("📝Tasks📝", "Instagram"):
+                continue
+            break
+        urls = extract_task_urls(msg)
+        if not urls and ((not text and getattr(msg, "photo", None)) or _requests_proof(msg, text)):
+            reminder = True
+            continue
+        if len(urls) == 1 and runtime._FOLLOW_ACTION_RE.search(text):
+            key = (runtime.DISTRIBUTOR_ID, msg.id, urls[0])
+            if key in runtime.PENDING_PROOF or key in runtime.COMPLETE_PENDING:
+                return None
+            account = _pending_account(key)
+            if account:
+                for label, profile in profiles.items():
+                    if profile == account:
+                        return msg, label
+                return msg, None  # Le profil enregistré n’est plus connecté.
+            if reminder and not db_new_task(msg.id, urls[0], "follow", record=False):
+                return None  # Rappel tardif d’une tâche déjà validée ou ignorée.
+            # Tâche arrivée entre deux lectures : le pseudo envoyé juste avant doit être identifiable.
+            if reminder and i + 1 < len(recent) and getattr(recent[i + 1], "out", False):
+                label = _account_label_key(comments.message_text(recent[i + 1]))
+                if label in profiles and db_new_task(msg.id, urls[0], "follow", account=profiles[label]):
+                    return msg, label
+            if reminder and db_new_skip(msg.id, urls[0], "follow"):
+                return msg, None
+        break
+    return None
+
+
+async def _navigate(client, entity, network: str, timeout: float, interval: float, exclude_labels,
+                    profiles=None, previous_candidates=()):
+    if runtime.DRY_RUN:
+        raise RuntimeError("Envoi bloqué en lecture seule.")
+    domain = _network_domain(network)
+    if profiles is None:
+        profiles = await runtime._rotation_profiles(domain)
+    recent = await runtime._history_messages(client, entity, 12)
+    await _process_flagged(recent)
+    if runtime.RUN_ACTIVE and domain == "instagram.com" and "follow" in runtime.TASK_TYPES:
+        pending = _resume_follow(recent, profiles)
+        if pending:
+            msg, label = pending
+            if label is None:
+                runtime.SELECTED_ACCOUNT = None
+                runtime.log.warning("Abonnement ignoré. Aucun compte connecté ne correspond au rappel.")
+                if await _skip_task(msg, "follow") != "skip":
+                    _discard_follow(msg.id)
+                return ([], [], []), "", list(previous_candidates)
+            runtime.SELECTED_ACCOUNT = profiles[label]
+            return ([], [], [msg]), label, list(previous_candidates)
+    incoming = [msg for msg in recent if not getattr(msg, "out", False)]
+    if runtime.RUN_ACTIVE and runtime.SELECTED_ACCOUNT and runtime.LAST_TASK:
+        queued = [msg for msg in reversed(incoming) if msg.id > runtime.LAST_TASK[1] and extract_task_urls(msg)]
+        if queued:
+            return ([], [], queued), "", []
+    runtime.SELECTED_ACCOUNT = None
+    step1, step2 = [], []
+    current_network = None
+    latest_status = (distributor_account_status(comments.message_text(incoming[0]))
+                     if runtime.RUN_ACTIVE and previous_candidates and incoming else None)
+    if latest_status == "review":
+        current_network = domain
+    elif incoming and _is_account_prompt(incoming[0]):
+        for msg in incoming:
+            if not _is_account_prompt(msg):
+                if "choose social network" in comments.message_text(msg).casefold():
+                    step1 = [msg]
+                break
+            step2.append(msg)
+        step2.reverse()
+        current_network = next((d for msg in recent if getattr(msg, "out", False)
+                                and (d := _network_domain(comments.message_text(msg).strip()))), None)
+        if current_network and current_network != domain:
+            return (step1, step2, []), "", []
+    else:
+        if latest_status != "empty":
+            step1 = await runtime.test_click(client, entity, timeout, interval)
+        if step1 and _is_account_prompt(step1[-1]):
+            step1, step2 = [], step1
+        elif step1 or latest_status == "empty":
+            step2 = await runtime.send_and_wait(client, entity, network.title(), timeout, interval)
+            current_network = domain
+
+    await _process_flagged(step1 + step2)
+    detected = _detected_distributor_accounts(step1, domain)
+    buttons = next((labels for msg in reversed(step2) if (labels := _account_buttons(msg))), [])
+    available = buttons or detected
+    if latest_status == "review" or (latest_status == "empty" and not step2):
+        available = list(previous_candidates)
+    if (not step1 and not available and domain == current_network == "instagram.com"
+            and step2 and _is_account_prompt(step2[-1])):
+        # Le clavier de réponse peut rester actif sans être joint au nouveau message.
+        available = list(previous_candidates)
+    candidates = _matching_accounts(available, profiles, domain)
+    excluded = {_account_label_key(label) for label in exclude_labels}
+    if runtime.RUN_ACTIVE and len(candidates) > 1:
+        if not excluded:
+            random.shuffle(candidates)
+        else:
+            # Le distributeur peut renvoyer son ordre initial à chaque sélection.
+            order = {_account_label_key(label): i for i, label in enumerate(previous_candidates)}
+            candidates.sort(key=lambda label: order.get(_account_label_key(label), len(order)))
+    remaining = [label for label in candidates if _account_label_key(label) not in excluded]
+    if latest_status == "review" and len(remaining) > 1:
+        latest_text = comments.message_text(incoming[0])
+        remaining = [label for label in remaining if not distributor_account_status(latest_text, label)]
+    account = remaining[0] if remaining else ""
+    step3 = []
+    if account and not runtime.STOP_REQUESTED:
+        runtime.SELECTED_ACCOUNT = profiles[_account_label_key(account)]
+        step3 = await runtime.send_and_wait(client, entity, account, timeout, interval)
+    return (step1, step2, step3), account, candidates
+
+
+async def test_navigation(client, entity, network: str, timeout: float = 20, interval: float = 2,
+                          exclude_labels=()):
+    """Navigation complète : Tasks -> réseau -> choix du compte -> étape suivante."""
+    steps, _, _ = await runtime._navigate(client, entity, network, timeout, interval, exclude_labels)
+    return steps

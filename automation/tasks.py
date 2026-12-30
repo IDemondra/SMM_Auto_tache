@@ -1,0 +1,244 @@
+"""Exécution des tâches, délais et création des preuves JPEG."""
+from __future__ import annotations
+
+import asyncio
+import os
+import random
+import re
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+from .. import automation as runtime
+from .. import comments
+from .actions import MissingActionButton, UnconfirmedClick, _instagram_story_username, _view_all_stories
+from .links import _FOLLOWED, _REQUESTED, URL_RE, _matches_domain, classify, parse_instruction, web_host
+from .login import _submit_login
+from .profiles import login_profile_for, profile_key
+
+_INSTAGRAM_UNAVAILABLE = re.compile(
+    r"^(?:(?:Sorry,? )?(?:This )?(?:page|post|content|profile|reel) "
+    r"(?:isn['’]t available|is unavailable|is no longer available)"
+    r"|(?:Désolé,? )?(?:Cette (?:page|publication)|Ce (?:contenu|profil|reel)) "
+    r"(?:n['’]est (?:malheureusement )?(?:pas|plus) disponible|est indisponible))[.!]?", re.I)
+
+
+def _instagram_target(url: str, action: str) -> str | None:
+    if action in ("like", "comment"):
+        return comments.post_id(url)
+    if action == "follow":
+        username = urlparse(url).path.strip("/")
+        if re.fullmatch(r"[A-Za-z0-9_.]{1,30}", username):
+            return username.lower()
+    return None
+
+
+async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
+                       proxy: str | None = None, route_handler=None, comment_db: Path | None = None,
+                       browser: runtime.TaskBrowser | None = None) -> None:
+    """Exécute une tâche dans le navigateur. Un gestionnaire de routes impose une visite anonyme."""
+    visit_only = route_handler is not None
+    account = task.get("account")
+    prof = None if visit_only else login_profile_for(task["url"], cfg, account=account)
+    comment_text = task.get("comment_text")
+    if comment_text is not None and (comment_db is None or prof is None or not comments.post_id(task["url"])):
+        raise RuntimeError("Aucun profil Instagram disponible pour cette publication.")
+    series = (browser is not None and not proxy and not visit_only
+              and _matches_domain(web_host(task["url"], secure=True), "instagram.com"))
+    if series and (not prof or profile_key(prof) != account or account not in browser._users):
+        raise RuntimeError("Le compte Instagram demandé ne correspond pas à un profil de la série.")
+    action = str(task.get("instruction") or "").strip().lower()
+    # Un scénario personnalisé peut avoir déjà effectué une autre action.
+    can_skip = series and not (task.get("scenario") or {}).get("steps")
+    target = _instagram_target(task["url"], action) if can_skip else None
+    verify_follow = task.get("verify_follow", False)
+    if verify_follow and (action != "follow" or not target):
+        raise RuntimeError("Impossible de rattacher la preuve à un profil Instagram.")
+    keep = bool(series and prof.get("user_data_dir"))
+    browser = browser or runtime.TaskBrowser({})
+    try:
+        async with browser.page_for(prof, cfg, base, proxy, route_handler, keep=keep) as page:
+            completed = False
+            try:
+                login = {} if visit_only or verify_follow or comment_text is not None else cfg.get("login", {})
+                host = web_host(task["url"], secure=True)
+                if login.get("enabled") and host and host == web_host(login["url"], secure=True):
+                    user, password = os.getenv("SITE_USERNAME", ""), os.getenv("SITE_PASSWORD", "")
+                    if not (user and password):
+                        raise RuntimeError("Identifiants site absents du fichier data/.env (SITE_USERNAME/SITE_PASSWORD)")
+                    await page.goto(login["url"], wait_until="domcontentloaded", timeout=60000)
+                    await _submit_login(page, login, user, password)
+                    await page.wait_for_timeout(2000)
+                response = await page.goto(task["url"], wait_until="domcontentloaded", timeout=60000)
+                status = response.status if response else 0
+                missing = status in (404, 410) and target is not None
+                if status >= 400 and not missing:
+                    raise RuntimeError(f"Page inaccessible (HTTP {status}).")
+                # Les actions SMM attendent déjà le bouton ou l’éditeur sur la nouvelle page.
+                wait_s = task.get("wait_seconds")
+                if wait_s is not None or not (keep and (task.get("instruction_steps") or comment_text)):
+                    await page.wait_for_timeout(
+                        int(wait_s if wait_s is not None else cfg.get("visit_wait_seconds", 2)) * 1000
+                    )
+                if prof:
+                    if login_profile_for(page.url, cfg, account=account) is not prof:
+                        raise RuntimeError("Redirection vers un domaine inattendu.")
+                    if (not missing and not verify_follow and comment_text is None
+                            and (not keep or prof.get("username_selector"))):
+                        require = bool(task.get("auth_requested") or task.get("instruction_steps"))
+                        task["auth_done"] = await runtime._do_auth(page, prof, task["url"], require=require)
+                        if login_profile_for(page.url, cfg, account=account) is not prof:
+                            raise RuntimeError("Redirection vers un domaine inattendu après connexion.")
+                    task["session_cookies"] = await runtime._session_cookie_names(page, prof)
+                needs_session = keep or verify_follow or task.get("auth_requested") or comment_text is not None
+                if needs_session and not task.get("session_cookies"):
+                    raise RuntimeError("Connexion non confirmée : vérifie la session du réseau.")
+                if keep or verify_follow:
+                    await browser.check_user(prof)
+                if target:
+                    # Instagram peut servir une page indisponible (404/410 ou erreur 200)
+                    # sous une autre URL : l’indisponibilité prime sur la redirection.
+                    if missing:
+                        task["skip_reason"] = f"Page Instagram indisponible (HTTP {status})."
+                        return
+                    if await page.get_by_role("heading", name=_INSTAGRAM_UNAVAILABLE).first.is_visible():
+                        task["skip_reason"] = "Instagram indique que cette page est indisponible."
+                        return
+                    if _instagram_target(page.url, action) != target:
+                        # Hors permalink, l'accueil, le profil de l'auteur ou le texte d'erreur prouvent l'indisponibilité.
+                        if urlparse(page.url).path in ("", "/"):
+                            task["skip_reason"] = "Instagram a renvoyé vers l'accueil : contenu indisponible."
+                            return
+                        # Un permalink Like/Commentaire renvoyé vers le profil de l'auteur = post inaccessible au compte connecté.
+                        path = urlparse(page.url).path.strip("/")
+                        if (action in ("like", "comment") and "/" not in path
+                                and re.fullmatch(r"[A-Za-z0-9_.]{1,30}", path)
+                                and path.casefold() not in ("explore", "direct", "notifications", "settings")):
+                            task["skip_reason"] = "Instagram a renvoyé le post vers le profil de l’auteur : contenu inaccessible."
+                            return
+                        if await page.get_by_text(_INSTAGRAM_UNAVAILABLE).first.is_visible():
+                            task["skip_reason"] = "Instagram indique que cette page est indisponible."
+                            return
+                        raise RuntimeError("Redirection Instagram : vérifie la connexion et le lien de la tâche.")
+                if not visit_only:
+                    await runtime._dismiss_interstitial(page)
+                check_access = task.get("check_access")
+                if verify_follow:
+                    # Relever l’état sans rejouer le clic, même si le bouton Suivre est réapparu.
+                    labels = ["Follow", "Suivre", *_FOLLOWED, *_REQUESTED]
+                    await runtime._wait_profile_button(page, labels, target)
+                    button, label = await runtime._action_button(page, labels, profile_username=target)
+                    if (button is None or label not in _FOLLOWED or _instagram_target(page.url, action) != target
+                            or login_profile_for(page.url, cfg, account=account) is not prof):
+                        task["skip_reason"] = "Abonnement non confirmé sur le profil demandé."
+                        return
+                elif comment_text is not None:
+                    await comments.publish(page, task["url"], comment_text, db=comment_db,
+                                           profile=profile_key(prof), allowed=task["comment_allowed"])
+                    task["comment_confirmed"] = True
+                elif (not visit_only and _instagram_story_username(task["url"])
+                        and not task.get("instruction_steps")
+                        and not (task.get("scenario") or {}).get("steps")):
+                    await _view_all_stories(page, cfg)
+                elif not visit_only:
+                    for txt in cfg.get("generic_click_texts", []):
+                        try:
+                            loc = page.get_by_text(str(txt), exact=False).first
+                            if await loc.count() > 0:
+                                if check_access:
+                                    check_access()
+                                await loc.click(timeout=5000)
+                        except Exception as e:  # un clic générique ne doit pas faire échouer la visite
+                            runtime.log.warning("Clic générique ignoré (%s)", type(e).__name__)
+                    steps = task.get("instruction_steps", []) + (task.get("scenario") or {}).get("steps", [])
+                    for step in steps:
+                        if check_access:
+                            check_access()
+                        result = await runtime._run_step(page, step)
+                        if result in _REQUESTED:
+                            task["requested"] = True
+                completed = True
+            except (MissingActionButton, UnconfirmedClick, comments.CommentUnavailable,
+                    comments.CommentUnconfirmed) as error:
+                if not can_skip:
+                    raise
+                task["skip_reason"] = str(error)
+            finally:
+                # La preuve du Follow est obligatoire, même si les captures de confort sont désactivées.
+                capture = not task.get("skip_reason") and (
+                    not completed or (series and action == "follow")
+                    or (action != "like" and cfg.get("screenshot_on_success", True)))
+                if page is not None and action != "comment" and comment_text is None and capture:
+                    try:
+                        screenshots.mkdir(exist_ok=True)
+                        shot = screenshots / f"{int(time.time())}_{os.urandom(8).hex()}.jpg"
+                        await page.screenshot(path=str(shot), type="jpeg", quality=75, timeout=5000)
+                        task["screenshot"] = str(shot)
+                    except Exception as e:
+                        runtime.log.warning("Capture impossible (%s)", type(e).__name__)
+                if completed and not visit_only and not keep:
+                    try:  # passage humain : un scroll aléatoire avant de quitter la page
+                        fraction = random.uniform(0.4, 1.0)
+                        await page.evaluate(
+                            f"window.scrollTo(0, document.documentElement.scrollHeight * {fraction:.3f})")
+                        await page.wait_for_timeout(random.randint(300, 800))
+                    except Exception as e:
+                        runtime.log.warning("Scroll final ignoré (%s)", type(e).__name__)
+    except ImportError as e:
+        raise RuntimeError(
+            "Playwright introuvable. Suis la procédure d’installation pour ton appareil dans le guide."
+        ) from e
+
+
+def action_label(task: dict) -> str:
+    """Action réellement demandée par l'utilisateur (pas le type de lien)."""
+    instr = (task.get("instruction") or "").lower()
+    if instr == "story":
+        return "📖 Story"
+    if instr == "comment":
+        return "💬 Commentaire"
+    if "follow" in instr or "suivre" in instr:
+        return "➕ Follow"
+    if "like" in instr or "j'aime" in instr:
+        return "❤️ Like"
+    if task.get("auth_requested"):
+        return "🔐 Connecté + visite"
+    if task.get("instruction_steps"):
+        return "🎯 Action personnalisée"
+    return "👁 Visite"
+
+
+def failure_reason(error: Exception) -> str:
+    if isinstance(error, asyncio.TimeoutError) or type(error).__name__ == "TimeoutError":
+        return "Délai dépassé. Le résultat de cette tâche est incertain."
+    if isinstance(error, RuntimeError) and str(error):
+        return str(error)[:400]
+    return f"Action interrompue ({type(error).__name__}). Le résultat est incertain."
+
+
+def task_timeout(cfg: dict) -> float:
+    return float(cfg.get("task_timeout_seconds", 180))
+
+
+async def wait_between_tasks(last_finished: float | None, cfg: dict) -> None:
+    if last_finished is None:
+        return
+    maximum = min(120.0, max(0.0, float(cfg.get("inter_task_delay_max_seconds", 0))))
+    if maximum == 0:
+        return
+    remaining = random.uniform(0, maximum) - (time.monotonic() - last_finished)
+    if remaining > 0:
+        runtime.log.info("Pause de %.0f s avant la prochaine tâche", remaining)
+        await asyncio.sleep(remaining)
+
+
+def make_task(url: str, instruction: str = "", *, cfg: dict, account=None) -> dict:
+    kind, scenario = classify(url, cfg)
+    instruction = URL_RE.sub("", instruction).strip()
+    wait_s, steps = parse_instruction(instruction)
+    return {
+        "url": url, "kind": kind, "scenario": scenario,
+        "instruction": instruction, "wait_seconds": wait_s, "instruction_steps": steps,
+        "auth_requested": bool(re.search(r"auth|connect|login", instruction or "", re.I)),
+        "auth_done": False, "account": account,
+    }

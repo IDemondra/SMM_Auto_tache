@@ -82,7 +82,7 @@ Si tu as déjà extrait le ZIP, `cd ~/smm-client` suffit. Dans les deux cas, `ls
 
 #### 4. Installer les dépendances dans le Python de Termux
 
-L’installation est globale pour les projets qui utilisent le Python de Termux. Tu peux garder ton ancien environnement virtuel sur le téléphone. Les sessions Telegram et Instagram restent dans le dossier du compagnon, à côté de `smm.py` pour le dépôt cloné ou dans le sous-dossier `smm/` pour le ZIP.
+L’installation est globale pour les projets qui utilisent le Python de Termux. Tu peux garder ton ancien environnement virtuel sur le téléphone. Les bases, la configuration et la session Telegram sont rangées dans `data/`. Les profils navigateur restent dans `sessions/`. Dans le ZIP, ces deux dossiers se trouvent sous `smm/`.
 
 ```sh
 python -m pip install -r requirements-termux.txt
@@ -130,7 +130,7 @@ Ensuite, pour `@bob`, lance cette commande et répète les trois étapes :
 python -m smm --login instagram.com:bob
 ```
 
-Pour chaque nouveau pseudo connecté, SMM ajoute automatiquement une entrée dans `config.json` et utilise un dossier de session distinct, par exemple `sessions/instagram-alice/` et `sessions/instagram-bob/`. Tant qu’aucune session n’est confirmée, le nouveau profil n’est pas enregistré dans `config.json` (`config.example.json` reste un modèle inchangé). Relancer la commande avec le même pseudo rouvre son profil. Pour un troisième compte, répète la commande avec son pseudo. Laisse `SMM_ACCOUNT_USERNAME` vide pour que le compagnon puisse utiliser plusieurs profils.
+Pour chaque nouveau pseudo connecté, SMM ajoute automatiquement une entrée dans `data/config.json` et utilise un dossier de session distinct, par exemple `sessions/instagram-alice/` et `sessions/instagram-bob/`. Tant qu’aucune session n’est confirmée, le nouveau profil n’est pas enregistré dans `data/config.json` (`config.example.json` reste un modèle inchangé). Relancer la commande avec le même pseudo rouvre son profil. Pour un troisième compte, répète la commande avec son pseudo. Laisse `SMM_ACCOUNT_USERNAME` vide pour que le compagnon puisse utiliser plusieurs profils.
 
 #### 7. Lancer le compagnon sur Android
 
@@ -193,7 +193,7 @@ PY
 
 ## Connexion
 
-1. Aucun `.env` à remplir : les identifiants d’application Telegram sont intégrés au code. Copie `.env.example` vers `.env` uniquement si tu veux régler une variable facultative (`SMM_DRY_RUN`, `SMM_ACCOUNT_USERNAME`…).
+1. Aucun fichier de configuration n’est requis. Pour régler une variable facultative (`SMM_DRY_RUN`, `SMM_ACCOUNT_USERNAME`…), copie `.env.example` vers `data/.env` depuis la racine du compagnon.
 2. Dans ton chat privé avec [DemondraBot](https://t.me/DemondraBot), envoie `/start`, appuie sur **🔑 Demander un PIN**, puis choisis ton offre : **essai gratuit de 30 minutes** (une seule fois par compte) ou **abonnement de 30 jours**. L’administrateur reçoit ta demande et te transmet un PIN de 8 chiffres : saisis-le ici, en privé, dans les 15 minutes. Ne le confonds pas avec le code de connexion Telegram et ne l’envoie jamais dans un groupe.
 3. Lance `python -m smm`. À la première connexion, saisis ton numéro et le code Telegram dans le terminal du compagnon. La session est réutilisée aux lancements suivants.
 4. Laisse le terminal ouvert et touche **🏠 Menu** dans DemondraBot. Ouvre **📊 Mon statut** pour vérifier la connexion, puis **🔐 Authentification** → **➕ Ajouter un compte Instagram** pour connecter ton premier compte.
@@ -214,7 +214,7 @@ En lançant l’automatisation, le compagnon relève les pseudos des comptes con
 
 Dans **🔐 Authentification**, les comptes connectés apparaissent un par ligne, comme dans **📊 Mon statut**. Si un compte doit être reconnecté, touche le bouton qui porte son pseudo.
 
-Tu peux ajouter des comptes Instagram sans limite, même quand tous les comptes sont connectés. Utilise **➕ Ajouter un compte Instagram** ou `python -m smm --login instagram.com:<pseudo>` dans le terminal. Le compagnon prépare un dossier de session distinct, puis ajoute l’entrée dans `config.json` seulement après la première connexion confirmée ; si la fenêtre est fermée ou expire sans session, aucun nouveau profil n’est enregistré. Le compte connecté est ensuite utilisé dans la rotation. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon.
+Tu peux ajouter des comptes Instagram sans limite, même quand tous les comptes sont connectés. Utilise **➕ Ajouter un compte Instagram** ou `python -m smm --login instagram.com:<pseudo>` dans le terminal. Le compagnon prépare un dossier de session distinct, puis ajoute l’entrée dans `data/config.json` seulement après la première connexion confirmée ; si la fenêtre est fermée ou expire sans session, aucun nouveau profil n’est enregistré. Le compte connecté est ensuite utilisé dans la rotation. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon.
 
 À chaque tour, le compagnon mélange les comptes disponibles et les essaie une fois chacun. Si SMM Kingdom annonce qu’un compte est en vérification 🟡 ou sans tâche, il passe au suivant.
 
@@ -228,7 +228,7 @@ Le compagnon ignore notamment les liens ambigus, les pages indisponibles, les bo
 
 Si SMM Kingdom attribue à nouveau une tâche, le compagnon vérifie l’état affiché par Instagram pour le compte sélectionné. Un **Like** déjà présent est validé sans recliquer sur le cœur. Pour **Follow the profile**, si Instagram affiche déjà **Abonné(e)** ou **Following**, le compagnon prend une nouvelle capture du profil sans modifier l’abonnement. Il envoie cette preuve même si les captures de réussite ordinaires sont désactivées, puis attend l’accusé de SMM Kingdom avant d’envoyer **✅Completed**. Une demande d’abonnement en attente ne suffit pas.
 
-Les captures sont enregistrées dans `screenshots/` en JPEG, avec une qualité de 75 %. Après confirmation de la preuve par SMM Kingdom et envoi de **✅Completed**, seule la capture de cet abonnement est supprimée. Les preuves non confirmées et les captures de diagnostic restent sur l’appareil.
+Les captures sont enregistrées dans `data/screenshots/` en JPEG, avec une qualité de 75 %. Après confirmation de la preuve par SMM Kingdom et envoi de **✅Completed**, seule la capture de cet abonnement est supprimée. Les preuves non confirmées et les captures de diagnostic restent sur l’appareil.
 
 Si la capture échoue ou disparaît avant l’envoi, le compagnon vérifie à nouveau l’abonnement et tente une nouvelle capture. Après une interruption, il peut retrouver le Follow en attente dans les messages récents grâce au compte, au lien et au message enregistrés localement. Il ne renvoie pas automatiquement une preuve dont l’envoi est incertain.
 
@@ -238,4 +238,4 @@ Une tâche entre dans le bilan quand sa validation a été envoyée. Le compagno
 
 Pour les commentaires, le compagnon reprend le texte fourni par SMM Kingdom. Il vérifie que le commentaire est visible après rechargement avant de le valider auprès du distributeur et garde une trace de la tentative par publication et profil. Les commentaires ne génèrent ni capture d’écran ni message individuel de réussite. Si le texte est ambigu ou que la publication reste incertaine après le clic, le compagnon passe à la tâche suivante.
 
-Le compagnon démarre en mode réel. Pour repasser en lecture seule (détection et rapports, aucune exécution), pose `SMM_DRY_RUN=true` dans `.env` (ou `smm/.env` depuis son dossier parent) avant de le lancer. Garde privés ton `.env`, ton fichier de session Telegram et tes profils navigateur.
+Le compagnon démarre en mode réel. Pour repasser en lecture seule (détection et rapports, aucune exécution), pose `SMM_DRY_RUN=true` dans `data/.env` (ou `smm/data/.env` depuis son dossier parent) avant de le lancer. Garde privés les fichiers de `data/` et les profils navigateur dans `sessions/`.

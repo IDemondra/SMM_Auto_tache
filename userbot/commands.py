@@ -1,0 +1,107 @@
+"""État de l’automatisation et commandes de contrôle."""
+from __future__ import annotations
+
+import asyncio
+import re
+import sqlite3
+from contextlib import closing
+
+from .. import userbot as runtime
+from ..messages import SMM_ACTIONS, SMM_AUTH_NETWORKS, SMM_AUTH_PREFIX, SMM_TASK_TYPES, TASK_COUNT_HINT
+from .auth import _account_lines, _companion_state, start_auth
+from .delivery import _require_access
+from .relay import _shutdown_companion
+
+
+async def control(text: str, controller: int) -> None:
+    _require_access()
+    if runtime.SHUTDOWN_TASK is not None:
+        return
+    text = (text or "").strip()
+    if text.startswith(SMM_AUTH_PREFIX):
+        raw_label = text[len(SMM_AUTH_PREFIX):].strip()
+        match = re.fullmatch(r"(.+?)(?:\s+@([\w.\-]+))?", raw_label)
+        base = match.group(1).strip() if match else raw_label
+        account = match.group(2) if match else None
+        domain = next((d for d, name in SMM_AUTH_NETWORKS.items()
+                       if name.casefold() == base.casefold()), None)
+        if domain:
+            display = f"{SMM_AUTH_NETWORKS[domain]} @{account}" if account else base
+            await start_auth(domain, display, controller, account=account)
+        return
+    start = "DemondraBot · " + SMM_ACTIONS["start"]
+    if text == start or text.startswith(start + " : "):
+        raw = text.removeprefix(start).removeprefix(" : ").strip()
+        match = re.fullmatch(rf"(?:({'|'.join(SMM_TASK_TYPES)}):)?([0-9]{{1,5}})", raw)
+        if not match or not 0 <= int(match.group(2)) <= 10000:
+            await runtime._send_controller_notice(runtime.CLIENT, controller, TASK_COUNT_HINT)
+            return
+        task_types = match.group(1) or "both"  # ancien format sans type = les deux
+        count = int(match.group(2))
+        if runtime.DRY_RUN:
+            await runtime._send_controller_notice(
+                runtime.CLIENT, controller,
+                "🧪 Le compagnon SMM est en lecture seule (SMM_DRY_RUN=true dans smm/data/.env sur cet appareil). "
+                "Aucune tâche n’a démarré.\n"
+                "Pour lancer des tâches : règle SMM_DRY_RUN=false dans smm/data/.env, puis relance python -m smm.")
+            return
+        if runtime.AUTOMATION_TASK is not None and not runtime.AUTOMATION_TASK.done():
+            reply = (f"⏳ Automatisation déjà en cours, sans limite. Tâches validées · {runtime.RUN_DONE}. Touche ⏹ Stop pour arrêter."
+                     if not runtime.RUN_TARGET else
+                     f"⏳ Automatisation déjà en cours. Tâches validées · {runtime.RUN_DONE}/{runtime.RUN_TARGET}.")
+        elif runtime.AUTH_TASK is not None and not runtime.AUTH_TASK.done():
+            reply = "⏳ Termine l’authentification en cours sur cet appareil, puis relance l’automatisation."
+        elif runtime.TASK_LOCK.locked():
+            reply = "⏳ Une tâche est en cours. Relance ▶ Commencer l'automatisation dès qu'elle est terminée."
+        else:
+            runtime.TASK_TYPES = SMM_TASK_TYPES[task_types]
+            runtime.RUN_TARGET, runtime.RUN_DONE = count, 0
+            runtime.RUN_COUNTS.clear()
+            runtime.SELECTED_ACCOUNT = None
+            runtime.RUN_ACTIVE = True
+            runtime.STOP_REQUESTED = False
+            runtime.AUTOMATION_TASK = asyncio.create_task(runtime._automation_loop(controller))
+            reply = ("▶ Automatisation commencée sans objectif. Touche ⏹ Stop pour l’arrêter."
+                     if not count else
+                     f"▶ Automatisation commencée. Arrêt après {count} tâche{'s' if count > 1 else ''} validée{'s' if count > 1 else ''}.")
+        await runtime._send_state_sync(controller)
+        await runtime._send_controller_notice(runtime.CLIENT, controller, reply)
+        return
+    action = next((key for key, label in SMM_ACTIONS.items()
+                   if text == "DemondraBot · " + label), None)
+    if not action:
+        return
+    if action in ("disconnect", "removeaccount"):
+        runtime.STOP_REQUESTED = True
+        # Telethon annule ce gestionnaire pendant disconnect().
+        runtime.SHUTDOWN_TASK = asyncio.create_task(
+            _shutdown_companion(controller, remove_session=action == "removeaccount"))
+        await asyncio.shield(runtime.SHUTDOWN_TASK)
+        return
+    if action == "stop":
+        if runtime.RUN_ACTIVE or (runtime.AUTOMATION_TASK is not None and not runtime.AUTOMATION_TASK.done()):
+            runtime.STOP_REQUESTED = True
+            return  # La boucle envoie le bilan avec le nombre définitif de tâches.
+        await runtime._send_state_sync(controller)
+        await runtime._send_controller_notice(runtime.CLIENT, controller, "Aucune automatisation en cours.")
+        return
+    state = None
+    if action == "status":
+        state = _companion_state()
+        rows, detail = state
+        reply = "\n".join(_account_lines(rows) + detail)
+    else:
+        mode = "Lecture seule" if runtime.DRY_RUN else "Exécution réelle"
+        reply = f"📱 Telegram connecté · Écoute active\n{runtime.NETWORK.title()} · {mode}"
+    if action == "stats":
+        prefix = f"{'dry' if runtime.DRY_RUN else 'live'}:{runtime.DISTRIBUTOR_ID}:*"
+        with closing(sqlite3.connect(runtime.DB_PATH)) as db:
+            counts = dict(db.execute(
+                "SELECT action, COUNT(*) FROM seen WHERE key GLOB ? AND key NOT GLOB '*:skip' GROUP BY action",
+                (prefix,)))
+        total = sum(counts.get(action, 0) for action in SMM_TASK_TYPES["all"])
+        reply += (f"\nTâches effectuées : {total}\n"
+                  f"Like : {counts.get('like', 0)} · Follow : {counts.get('follow', 0)} · "
+                  f"Commentaire : {counts.get('comment', 0)} · Story : {counts.get('story', 0)}")
+    await runtime._send_state_sync(controller, state=state)
+    await runtime._send_controller_notice(runtime.CLIENT, controller, reply)

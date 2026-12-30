@@ -240,9 +240,15 @@ def main():
         # Même structure qu’un dépôt cloné sous Termux, avec une entrée sans accès réseau.
         folder = Path(td) / "SMM_Auto_tache"
         folder.mkdir()
-        for name in ("__init__.py", "__main__.py", "smm.py", "automation.py", "comments.py"):
-            shutil.copyfile(Path(smm.__file__).with_name(name), folder / name)
-        (folder / "userbot.py").write_text("import sys\nasync def main(): print(*sys.argv[1:])\n", encoding="utf-8")
+        source_root = Path(__file__).resolve().parents[1]
+        for name in ("__init__.py", "__main__.py", "smm.py", "comments.py"):
+            shutil.copyfile(source_root / name, folder / name)
+        for package in ("automation", "config"):
+            shutil.copytree(source_root / package, folder / package)
+        stub = folder / "userbot"
+        stub.mkdir()
+        (stub / "__init__.py").write_text(
+            "import sys\nasync def main(): print(*sys.argv[1:])\n", encoding="utf-8")
         result = subprocess.run([sys.executable, "-E", "-m", "smm", "--login", "instagram.com"],
                                 cwd=folder, capture_output=True, text=True, timeout=10)
         assert result.returncode == 0, result.stderr[-500:]

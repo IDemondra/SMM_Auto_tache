@@ -1,6 +1,7 @@
 """Construit le ZIP client SMM à partir des seuls fichiers distribuables."""
 
 from pathlib import Path
+from pathlib import PurePosixPath
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -15,14 +16,13 @@ FILES = {
     "smm/__main__.py": "__main__.py",
     "smm/smm.py": "smm.py",
     "smm/access.py": "access.py",
-    "smm/userbot.py": "userbot.py",
-    "smm/automation.py": "automation.py",
     "smm/comments.py": "comments.py",
-    "smm/config.py": "config.py",
     "smm/messages.py": "messages.py",
+    "smm/miniapp/index.html": "miniapp/index.html",
     "smm/.env.example": ".env.example",
     "smm/config.example.json": "config.example.json",
 }
+PACKAGES = ("automation", "config", "userbot")
 ENV_DEFAULTS = {"SMM_DRY_RUN": "false", "SMM_AUTO_NAVIGATE": "false"}
 
 
@@ -56,6 +56,13 @@ def main() -> None:
                     bundle.writestr(name, env_template(source))
                 else:
                     bundle.write(source, arcname=name)
+            for package in PACKAGES:
+                for source in sorted((SMM_DIR / package).glob("*.py")):
+                    relative = source.relative_to(SMM_DIR)
+                    if not source.is_file() or source.resolve() != source:
+                        raise SystemExit(f"Le module client {relative} doit être un fichier local du projet.")
+                    archive_name = PurePosixPath("smm") / PurePosixPath(relative.as_posix())
+                    bundle.write(source, arcname=str(archive_name))
         candidate.replace(output)
     print(output.relative_to(SMM_DIR.parent))
 

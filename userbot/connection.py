@@ -1,0 +1,254 @@
+"""Connexion Telegram et identification des interlocuteurs."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import sys
+from pathlib import Path
+
+from .. import automation
+from .. import userbot as runtime
+from ..access import REVOKED, CompanionAccess
+from ..config import configure_console, load_config
+from ..config.paths import prepare_data
+from ..messages import SMM_ACTIONS, SMM_REVOKED
+from .navigation import test_navigation
+from .parsing import _flatten_buttons, extract_task_urls
+from .relay import _report_distributor_missing
+from .storage import db_init_seen
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name, "").strip().lower()
+    if value in ("1", "true", "yes", "oui"):
+        return True
+    if value in ("0", "false", "no", "non"):
+        return False
+    return default
+
+
+def _distributor_target():
+    """Distributeur figé en dur pour cette installation : pas de réglage .env."""
+    return runtime.DEFAULT_DISTRIBUTOR_USERNAME
+
+
+async def resolve_distributor(client, target, *, hint: str = ""):
+    """Résout le distributeur : direct si possible, sinon via les dialogues
+    existants (un ID numérique seul n'a pas l'access hash requis)."""
+    direct_error = None
+    try:
+        return await client.get_entity(target)
+    except Exception as error:
+        direct_error = error
+    dialogs = await client.get_dialogs(limit=300)
+    for d in dialogs:
+        ent = d.entity
+        if isinstance(target, int) and getattr(ent, "id", None) == target:
+            return ent
+        if isinstance(target, str) and (getattr(ent, "username", "") or "").lower() == target.lower():
+            return ent
+    label = f"ID {target}" if isinstance(target, int) else f"@{target}"
+    if not hint:
+        hint = "Ouvre sa conversation dans Telegram puis relance le compagnon."
+    raise RuntimeError(f"Distributeur {label} introuvable ({direct_error}). {hint}")
+
+
+async def resolve_controller(client, distributor_id: int):
+    """DemondraBot figé en dur pour cette installation : pas de réglage .env."""
+    peer = await runtime.resolve_distributor(
+        client, "DemondraBot",
+        hint="Ouvre la conversation avec @DemondraBot dans Telegram puis relance le compagnon.")
+    if (not getattr(peer, "bot", False) or peer.id == distributor_id or
+            peer.id != runtime.DEFAULT_CONTROLLER_ID):
+        raise RuntimeError("Le bot de commande ne correspond pas à l’identifiant attendu.")
+    return peer
+
+
+def load_settings(base: Path, *, legacy: bool = False) -> dict:
+    runtime.load_env(base)
+    cfg = load_config(base, fallback=None if legacy else runtime.CONFIG_EXAMPLE)
+    token = os.getenv("SMM_REPORT_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("SMM_REPORT_CHAT_ID", "").strip()
+    if legacy:
+        token = token or os.getenv("BOT_TOKEN", "")
+        chat_id = chat_id or os.getenv("OWNER_ID", "")
+    try:
+        cfg["_report_chat_id"] = int(chat_id or 0)
+    except ValueError:
+        raise SystemExit("SMM_REPORT_CHAT_ID doit être un identifiant numérique.") from None
+    cfg["_report_token"] = token
+    return cfg
+
+
+async def main(base: Path | None = None, *, legacy: bool = False) -> None:
+    runtime.BASE = base if base is not None else prepare_data()
+    runtime.CONTROLLER_ID = None
+    runtime.SHUTDOWN_TASK = None
+    runtime.DB_PATH = runtime.BASE / "smm_tasks.db"
+    configure_console()
+    console = logging.StreamHandler()
+    console.addFilter(lambda record: not (
+        record.name == "telethon.client.users" and record.levelno == logging.INFO
+        and re.fullmatch(r"Sleeping (?:early )?for .+ flood wait", record.getMessage())
+    ))
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=[console])
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    runtime.CFG = load_settings(runtime.BASE, legacy=legacy)
+    if "--login" in sys.argv:
+        arg = sys.argv.index("--login") + 1
+        if arg >= len(sys.argv):
+            raise SystemExit("Usage : python -m smm --login <domaine>")
+        await automation.manual_login(sys.argv[arg], cfg=runtime.CFG, base=runtime.BASE)
+        return
+    api_id = os.getenv("TELEGRAM_API_ID", "") or runtime.DEFAULT_TELEGRAM_API_ID
+    api_hash = os.getenv("TELEGRAM_API_HASH", "") or runtime.DEFAULT_TELEGRAM_API_HASH
+    target = _distributor_target()
+    if not api_id or not api_hash:
+        raise SystemExit("Identifiants Telegram intégrés absents du code du compagnon.")
+    runtime.DRY_RUN = _env_bool("SMM_DRY_RUN", False)  # réel par défaut : la commande seule suffit, SMM_DRY_RUN=true réactive la lecture seule
+    runtime.AUTO_NAVIGATE = not runtime.DRY_RUN and _env_bool("SMM_AUTO_NAVIGATE", False)
+    if runtime.DRY_RUN and ("--test-nav" in sys.argv or "--test-click" in sys.argv):
+        raise SystemExit("Ces options utilisent Telegram en direct. Le compagnon est en mode test.")
+    db_init_seen()
+    try:
+        from telethon import TelegramClient
+    except ImportError as e:
+        raise SystemExit("Telethon introuvable : pip install telethon") from e
+    session_file = runtime.BASE / "smm_session.session"
+    runtime.CLIENT = TelegramClient(str(session_file), int(api_id), api_hash)
+    print("📱 Connexion à TON compte Telegram : entre ton numéro international,")
+    print("   puis saisis dans ce terminal le code reçu dans ton application Telegram.")
+    print("   Une session existante sera réutilisée. N’envoie jamais ton code à un bot.")
+    print("   La session sera sauvegardée localement (smm_session) et révocable dans Telegram.")
+    try:
+        await runtime.CLIENT.start()  # Téléphone, code et éventuel mot de passe saisis localement.
+        try:
+            entity = await runtime.resolve_distributor(runtime.CLIENT, target)
+        except RuntimeError as error:
+            await _report_distributor_missing(runtime.CLIENT, target)
+            raise SystemExit(f"❌ {error}") from None
+        if not getattr(entity, "bot", False):
+            raise SystemExit("L'identifiant configuré ne correspond pas à un bot Telegram.")
+        await runtime.listen(entity)
+    finally:
+        if runtime.SHUTDOWN_TASK is not None:
+            if await runtime.SHUTDOWN_TASK:
+                try:
+                    for suffix in ("", "-journal", "-wal", "-shm"):
+                        session_file.with_suffix(".session" + suffix).unlink(missing_ok=True)
+                except OSError:
+                    raise SystemExit("Impossible de supprimer la session Telegram locale. "
+                                     "Vérifie qu’aucun autre compagnon ne l’utilise.") from None
+                print("🗑 Session Telegram supprimée. Relance python -m smm pour te connecter.")
+        else:
+            await runtime.CLIENT.disconnect()
+
+
+async def listen(entity) -> None:
+    from telethon import events
+
+    try:
+        peer = await runtime.resolve_controller(runtime.CLIENT, entity.id)
+    except RuntimeError as error:
+        raise SystemExit(f"Compagnon arrêté. {error}") from None
+    access = CompanionAccess(runtime.CLIENT, peer)
+    await access.open()
+    runtime.ACCESS = access
+    runtime.CONTROLLER_ID = peer.id
+    runtime.DISTRIBUTOR_ID = entity.id
+    runtime.DISTRIBUTOR_ENTITY = entity
+    runtime.STOP_REQUESTED = False
+    handlers = set()
+
+    @runtime.CLIENT.on(events.NewMessage(chats=peer, from_users=peer, incoming=True, forwards=False))
+    async def handle_control(event):
+        text = (event.raw_text or "").strip()
+        if text == SMM_REVOKED:
+            access.revoked.set()
+            return
+        if not access.active or runtime.SHUTDOWN_TASK is not None:
+            return
+        handlers.add(asyncio.current_task())
+        try:
+            await runtime.control(text, peer.id)
+        finally:
+            handlers.discard(asyncio.current_task())
+        if text == "DemondraBot · " + SMM_ACTIONS["status"]:
+            try:
+                await event.message.delete()
+            except Exception as error:
+                runtime.log.warning("Message-relais Mon statut non supprimé (%s)", type(error).__name__)
+
+    session = asyncio.create_task(_run_session(entity, access, handlers))
+    monitor = asyncio.create_task(access.watch())
+    revoked = asyncio.create_task(access.revoked.wait())
+    try:
+        await asyncio.wait((session, monitor, revoked), return_when=asyncio.FIRST_COMPLETED)
+        if access.revoked.is_set():
+            raise SystemExit(REVOKED)
+        if monitor.done():
+            raise SystemExit(monitor.result())
+        await session
+    finally:
+        # Les tâches créées hors des gestionnaires Telethon survivent à sa déconnexion.
+        runtime.STOP_REQUESTED = True
+        runtime.RUN_ACTIVE = False
+        runtime.ACCESS = None
+        access.deadline = 0
+        tasks = [t for t in (monitor, revoked, session, runtime.AUTOMATION_TASK, runtime.AUTH_TASK, *handlers) if t is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        runtime.PENDING_PROOF.clear()
+        runtime.COMPLETE_PENDING.clear()
+        if runtime.SHUTDOWN_TASK is None:
+            await access.close()
+        runtime.CONTROLLER_ID = None
+
+
+async def _run_session(entity, access: CompanionAccess, handlers: set) -> None:
+    from telethon import events
+
+    if "--test-nav" in sys.argv:
+        print("🧪 TEST NAVIGATION : Tasks -> choix du réseau -> étape suivante…")
+        step1, step2, step3 = await test_navigation(runtime.CLIENT, entity, runtime.NETWORK)
+        for label, replies in (("Après Tasks", step1), ("Après choix réseau", step2),
+                               ("Après choix compte", step3)):
+            print(f"📥 {label} : {len(replies)} réponse(s)")
+            for m in replies:
+                boutons = [getattr(b, "text", "?") for b in _flatten_buttons(m)]
+                print(f"   {(m.text or '')[:300]}")
+                if boutons:
+                    print(f"   boutons : {boutons}")
+        return
+    if "--test-click" in sys.argv:
+        print("🧪 TEST RÉEL : envoi de « 📝Tasks📝 » (équivalent du clic sur le bouton du bas)…")
+        replies = await runtime.test_click(runtime.CLIENT, entity)
+        if replies:
+            for m in replies:
+                boutons = [getattr(b, "text", "?") for b in _flatten_buttons(m)]
+                print(f"📥 Réponse SMM : {(m.text or '')[:300]}")
+                if boutons:
+                    print(f"   boutons : {boutons}")
+        else:
+            print("⏰ Aucune réponse du distributeur dans le délai imparti.")
+        return
+
+    runtime.log.info("Compagnon connecté. Dans @DemondraBot, touche 🏠 Menu puis 📊 Mon statut.")
+    await runtime._send_state_sync(access.peer.id)
+
+    @runtime.CLIENT.on(events.NewMessage(chats=entity, incoming=True))
+    async def handler(event):
+        if access.active and runtime.SHUTDOWN_TASK is None and (not runtime.RUN_ACTIVE or not extract_task_urls(event.message)):
+            handlers.add(asyncio.current_task())
+            try:
+                await runtime.on_message(event.message)
+            finally:
+                handlers.discard(asyncio.current_task())
+
+    runtime.log.info("Écoute SMM — dry_run=%s auto_navigate=%s réseau=%s",
+             runtime.DRY_RUN, runtime.AUTO_NAVIGATE, runtime.NETWORK)
+    # Conserver la connexion pour signaler la fermeture avant la déconnexion de main().
+    await asyncio.shield(runtime.CLIENT.disconnected)
