@@ -31,7 +31,7 @@ async def _wait_for_session(page, prof: dict, timeout: float, interval: float = 
         await asyncio.sleep(min(interval, remaining))
 
 
-async def _open_auth_window(prof: dict) -> str:
+async def _open_auth_window(prof: dict, *, wait_for_close: bool = False) -> str:
     """Ouvre une fenêtre visible sur l'appareil de l'utilisateur et attend sa connexion."""
     launch_kw = automation._launch_kw(runtime.CFG, headless=False)
     from playwright.async_api import async_playwright
@@ -43,20 +43,43 @@ async def _open_auth_window(prof: dict) -> str:
         )
         try:
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+            if not prof.get("user_data_dir") and prof.get("cookies_file"):
+                await automation._load_cookies(page, prof, runtime.BASE)
             await page.goto(prof.get("url") or f"https://{prof['domain']}",
                             wait_until="domcontentloaded", timeout=60000)
-            return await _wait_for_session(page, prof, float(runtime.CFG.get("auth_timeout_seconds", 300)))
+            if wait_for_close:
+                await page.wait_for_event("close")
+                outcome = "closed"
+            else:
+                outcome = await _wait_for_session(page, prof, float(runtime.CFG.get("auth_timeout_seconds", 300)))
         finally:
             try:
                 await ctx.close()  # enregistre les cookies de session dans le profil local
             except Exception:
                 pass
+    data_profile = {**prof, "user_data_dir": data_dir}
+    session = automation.profile_session_cookie_names(data_profile, runtime.BASE)
+    verified = (
+        await automation.verified_instagram_username(data_profile, cfg=runtime.CFG, base=runtime.BASE)
+        if prof.get("domain", "").casefold().endswith("instagram.com") and session else bool(session)
+    )
+    prof["session_verified"] = bool(verified)
+    if session and not prof.get("user_data_dir"):
+        prof["user_data_dir"] = data_dir
+    automation._save_config(runtime.CFG, runtime.BASE)
+    if session and verified:
+        outcome = "ok"
+    elif session:
+        outcome = "invalid"
+    elif outcome == "ok":
+        outcome = "closed"
+    return outcome
 
 
 def connected_accounts() -> list[str]:
     """Clés des profils locaux avec session (cookies jamais lus), multi-comptes inclus."""
     return [automation.profile_key(prof) for prof in runtime.CFG.get("logins", [])
-            if automation.profile_session_cookie_names(prof, runtime.BASE)]
+            if automation.profile_is_connected(prof, runtime.BASE)]
 
 
 def connected_networks() -> list[str]:
@@ -130,6 +153,8 @@ AUTH_MESSAGES = {
     "timeout": "⌛ Connexion {label} non terminée dans le délai. Relance 🔐 Authentification "
                "ou utilise : python -m smm --login {domain}",
     "closed": "⚠️ Fenêtre {label} fermée avant la confirmation de connexion. Relance 🔐 Authentification.",
+    "invalid": "⚠️ Instagram ne confirme pas le compte {label}. Il apparaît maintenant déconnecté. "
+               "Reconnecte-toi dans Chromium, puis ferme la fenêtre.",
     "error": "⚠️ Impossible d’ouvrir la fenêtre {label} sur cet appareil. Dans le terminal du compagnon : "
              "python -m smm --login {domain}",
     "save_error": "⚠️ Impossible d’enregistrer {label} dans config.json. "
@@ -137,11 +162,12 @@ AUTH_MESSAGES = {
 }
 
 
-async def _run_auth(prof: dict, label: str, controller: int, created: bool = False) -> None:
+async def _run_auth(prof: dict, label: str, controller: int, created: bool = False,
+                    open_existing: bool = False) -> None:
     domain = prof["domain"]
     key = automation.profile_key(prof)
     try:
-        outcome = await runtime._open_auth_window(prof)
+        outcome = await runtime._open_auth_window(prof, wait_for_close=open_existing)
     except Exception as error:
         runtime.log.warning("Connexion %s impossible (%s)", domain, type(error).__name__)
         outcome = "error"
@@ -160,8 +186,11 @@ async def _run_auth(prof: dict, label: str, controller: int, created: bool = Fal
             outcome = "save_error"
     message = AUTH_MESSAGES[outcome].format(label=label, domain=key)
     state = None
+    if outcome in ("ok", "invalid", "closed", "timeout"):
+        state = _companion_state([*runtime.connected_accounts(), key] if outcome == "ok" else None)
     if outcome == "ok":
-        state = _companion_state([*runtime.connected_accounts(), key])
+        message += "\n" + "\n".join(_account_lines(state[0]))
+    elif outcome == "invalid":
         message += "\n" + "\n".join(_account_lines(state[0]))
     try:
         if state is not None:
@@ -171,7 +200,7 @@ async def _run_auth(prof: dict, label: str, controller: int, created: bool = Fal
         runtime.log.warning("Réponse d’authentification non envoyée (%s)", type(error).__name__)
 
 
-async def start_auth(domain: str, label: str, controller: int, account=None) -> None:
+async def start_auth(domain: str, label: str, controller: int, account=None, *, open_existing: bool = False) -> None:
     """Connexion manuelle sur CET appareil, déclenchée uniquement par le bot vérifié."""
     prof = automation.find_login_profile(domain, runtime.CFG, account=account)
     created = False
@@ -191,9 +220,12 @@ async def start_auth(domain: str, label: str, controller: int, account=None) -> 
         await runtime._send_controller_notice(
             runtime.CLIENT, controller, f"❌ Profil {label} introuvable dans la config de cet appareil.")
         return
+    if (prof.get("session_verified") is False
+            and automation.profile_session_cookie_names(prof, runtime.BASE)):
+        open_existing = True
     connected = runtime.connected_accounts()
     key = automation.profile_key(prof)
-    if key in connected:
+    if key in connected and not open_existing:
         # Même logique que côté admin : déjà connecté, pas de fenêtre inutile.
         await runtime._send_controller_notice(
             runtime.CLIENT, controller,
@@ -221,4 +253,5 @@ async def start_auth(domain: str, label: str, controller: int, account=None) -> 
         runtime.AUTH_TASK = None
     _require_access()
     if runtime.SHUTDOWN_TASK is None:
-        runtime.AUTH_TASK = asyncio.create_task(_run_auth(prof, label, controller, created=created))
+        runtime.AUTH_TASK = asyncio.create_task(
+            _run_auth(prof, label, controller, created=created, open_existing=open_existing))

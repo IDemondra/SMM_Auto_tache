@@ -91,6 +91,8 @@ def _profile_reference(number: int, prof: dict) -> str:
 
 
 async def _profile_label(domain: str, prof: dict) -> str:
+    if prof.get("session_verified") is False:
+        raise InstagramLookupError("Instagram n’a pas confirmé le compte. Reconnecte-le dans Chromium.")
     label = str(prof.get("distributor_label") or "").strip()
     if domain == "instagram.com" and (prof.get("user_data_dir") or prof.get("cookies_file")):
         if not label:

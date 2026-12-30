@@ -50,12 +50,14 @@ from .profiles import instagram_username as instagram_username
 from .profiles import login_profile_for as login_profile_for
 from .profiles import profile_account_id as profile_account_id
 from .profiles import profile_display as profile_display
+from .profiles import profile_is_connected as profile_is_connected
 from .profiles import profile_key as profile_key
 from .profiles import profile_session_cookie_names as profile_session_cookie_names
 from .profiles import profiles_for_domain as profiles_for_domain
 from .profiles import rename_generic_instagram_profile as rename_generic_instagram_profile
 from .profiles import save_instagram_profile as save_instagram_profile
 from .profiles import valid_profile_name as valid_profile_name
+from .profiles import verified_instagram_username as verified_instagram_username
 from .tasks import action_label as action_label
 from .tasks import execute_task as execute_task
 from .tasks import failure_reason as failure_reason

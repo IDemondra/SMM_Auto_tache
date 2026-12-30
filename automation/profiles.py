@@ -202,6 +202,11 @@ def profile_session_cookie_names(prof: dict, base: Path, *, strict: bool = False
     return session
 
 
+def profile_is_connected(prof: dict, base: Path) -> bool:
+    """Une session invalide après contrôle ne compte plus comme une connexion."""
+    return bool(profile_session_cookie_names(prof, base)) and prof.get("session_verified") is not False
+
+
 # Le compte connecté (PolarisViewer) est distinct de l’auteur de la publication.
 _INSTAGRAM_VIEWER = r"""() => {
     for (const script of document.querySelectorAll('script[type="application/json"]')) {
@@ -282,6 +287,20 @@ async def instagram_username(prof: dict, *, cfg: dict, base: Path, strict: bool 
         finally:
             if ctx is not None:
                 await ctx.close()
+
+
+async def verified_instagram_username(prof: dict, *, cfg: dict, base: Path) -> str:
+    """Retourne le compte uniquement si Instagram confirme le profil actif."""
+    if not profile_session_cookie_names(prof, base):
+        return ""
+    try:
+        detected = await instagram_username(prof, cfg=cfg, base=base)
+    except Exception:
+        return ""
+    expected = str(prof.get("account") or "").strip().lstrip("@")
+    if expected and not re.fullmatch(r"compte\d+", expected, re.I) and detected.casefold() != expected.casefold():
+        return ""
+    return detected
 
 
 def _save_config(cfg: dict, base: Path) -> None:

@@ -44,14 +44,27 @@ async def manual_login(domain_arg: str, *, cfg: dict, base: Path) -> None:
         )
         try:
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+            if not prof.get("user_data_dir") and prof.get("cookies_file"):
+                await runtime._load_cookies(page, prof, base)
             await page.goto(prof.get("url") or f"https://{prof['domain']}",
                             wait_until="domcontentloaded", timeout=60000)
             print(f"Connecte-toi à {prof['domain']} dans la fenêtre ouverte, puis reviens ici.")
             await asyncio.to_thread(input, "Après connexion réussie, appuie sur Entrée pour sauvegarder la session… ")
         finally:
             await ctx.close()
-    if created and not runtime.profile_session_cookie_names(prof, base):
-        print(f"Aucune session confirmée : profil @{prof.get('account')} non enregistré dans config.json.")
+    data_profile = {**prof, "user_data_dir": data_dir}
+    session = runtime.profile_session_cookie_names(data_profile, base)
+    verified = (bool(await runtime.verified_instagram_username(data_profile, cfg=cfg, base=base))
+                if _domain_core(prof["domain"]) == "instagram" else bool(session))
+    prof["session_verified"] = verified
+    if session and not prof.get("user_data_dir"):
+        prof["user_data_dir"] = data_dir
+    runtime._save_config(cfg, base)
+    if not verified:
+        if created:
+            print(f"Aucune session confirmée : profil @{prof.get('account')} non enregistré dans config.json.")
+        else:
+            print("Instagram ne confirme pas ce compte. Son état reste déconnecté.")
         return
     detected = await rename_generic_instagram_profile(prof, cfg=cfg, base=base)
     if created:

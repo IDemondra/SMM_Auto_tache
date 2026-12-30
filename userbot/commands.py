@@ -20,6 +20,9 @@ async def control(text: str, controller: int) -> None:
     text = (text or "").strip()
     if text.startswith(SMM_AUTH_PREFIX):
         raw_label = text[len(SMM_AUTH_PREFIX):].strip()
+        open_existing = raw_label.startswith("open:")
+        if open_existing:
+            raw_label = raw_label.removeprefix("open:").strip()
         match = re.fullmatch(r"(.+?)(?:\s+@([\w.\-]+))?", raw_label)
         base = match.group(1).strip() if match else raw_label
         account = match.group(2) if match else None
@@ -27,7 +30,7 @@ async def control(text: str, controller: int) -> None:
                        if name.casefold() == base.casefold()), None)
         if domain:
             display = f"{SMM_AUTH_NETWORKS[domain]} @{account}" if account else base
-            await start_auth(domain, display, controller, account=account)
+            await start_auth(domain, display, controller, account=account, open_existing=open_existing)
         return
     start = "DemondraBot · " + SMM_ACTIONS["start"]
     if text == start or text.startswith(start + " : "):

@@ -214,7 +214,7 @@ Au démarrage, le compagnon relève les pseudos des comptes Instagram connectés
 
 La console indique pourquoi un profil est ignoré et donne son numéro dans l’ordre des profils Instagram de `data/config.json`. Si la lecture du pseudo échoue, le compagnon réessaie uniquement les profils concernés au début du tour suivant, même si aucun pseudo n’a pu être lu. Si la session est absente, reconnecte le compte. Au démarrage, si aucun compte ne correspond au menu et qu’aucune détection n’est en attente, le bilan indique « Aucun compte Instagram disponible. »
 
-Dans **🔐 Authentification**, les comptes connectés apparaissent un par ligne, comme dans **📊 Mon statut**. Si un compte doit être reconnecté, touche le bouton qui porte son pseudo.
+Dans **🔐 Authentification**, les comptes connectés apparaissent un par ligne, comme dans **📊 Mon statut**. Touche le bouton d’un compte pour ouvrir son profil Chromium sur cet appareil. Reconnecte-toi si Instagram redirige vers une page de connexion ou de vérification, puis ferme Chromium pour enregistrer la session. Le statut Telegram sera actualisé après ce contrôle.
 
 Tu peux ajouter des comptes Instagram sans limite, même quand tous les comptes sont connectés. Utilise **➕ Ajouter un compte Instagram** ou `python -m smm --login instagram.com:<pseudo>` dans le terminal. Le compagnon prépare un dossier de session distinct, puis ajoute l’entrée dans `data/config.json` seulement après la première connexion confirmée ; si la fenêtre est fermée ou expire sans session, aucun nouveau profil n’est enregistré. Le compte connecté est ensuite utilisé dans la rotation. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon.
 
