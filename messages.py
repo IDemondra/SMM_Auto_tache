@@ -23,12 +23,14 @@ SMM_TASK_TYPES = {
 TASK_TYPE_LABELS = {
     SMM_TASK_TYPES["follow"]: "Follow seulement",
     SMM_TASK_TYPES["like"]: "Like seulement",
+    SMM_TASK_TYPES["both"]: "Follow et Like",
     SMM_TASK_TYPES["comment"]: "commentaires Instagram",
     SMM_TASK_TYPES["story"]: "stories Instagram",
     SMM_TASK_TYPES["all"]: "Follow, Like, commentaires et stories Instagram",
 }
 TASK_COUNT_HINT = ("Envoie un nombre entier de 1 à 10000, par exemple 3.\n"
-                   "Envoie 0 pour continuer jusqu’à ce que tu touches ⏹ Stop.")
+                   "Seules les tâches validées comptent.\n"
+                   "Pour continuer sans limite, envoie 0. Touche ⏹ Stop pour arrêter.")
 SMM_AUTH_NETWORKS = {"instagram.com": "Instagram"}
 SMM_AUTH_PREFIX = "DemondraBot · 🔐 Connecter "
 SMM_OFFLINE_PREFIX = "🔌 Arrêt du compagnon"

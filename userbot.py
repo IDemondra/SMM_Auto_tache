@@ -135,12 +135,23 @@ def db_new_task(message_id: int, url: str, action: str, *, record: bool = True, 
         cur = db.execute(
             "INSERT OR IGNORE INTO seen SELECT ?, ?, ?, ? "
             "WHERE NOT EXISTS (SELECT 1 FROM seen WHERE key IN (?, ?))",
-            (key, url, action, _now(), *blocked_by),
+            (key, url, action if DRY_RUN else "pending", _now(), *blocked_by),
         )
         if cur.rowcount and not DRY_RUN and action == "follow" and account:
             db.execute("INSERT OR REPLACE INTO pending_follow VALUES (?, ?, ?, ?)",
                        (DISTRIBUTOR_ID, message_id, url, account))
         return cur.rowcount == 1
+
+
+def _mark_validated(key, action: str) -> None:
+    """La réservation protège des doublons. Seule la validation alimente les statistiques."""
+    distributor, message_id, url = key
+    try:
+        with closing(sqlite3.connect(DB_PATH)) as db, db:
+            db.execute("UPDATE seen SET action=? WHERE key=?",
+                       (action, f"live:{distributor}:{message_id}:{url}"))
+    except sqlite3.Error as error:
+        log.warning("Statistiques non enregistrées (%s)", type(error).__name__)
 
 
 def _pending_account(key):
@@ -153,6 +164,18 @@ def _pending_account(key):
 def _close_pending_follow(message_id):
     with closing(sqlite3.connect(DB_PATH)) as db, db:
         db.execute("DELETE FROM pending_follow WHERE distributor=? AND message_id=?", (DISTRIBUTOR_ID, message_id))
+
+
+def _discard_follow(message_id: int) -> None:
+    """Une preuve tardive ne doit jamais valider une tâche abandonnée."""
+    for pending in (PENDING_PROOF, COMPLETE_PENDING):
+        for key in list(pending):
+            if key[:2] == (DISTRIBUTOR_ID, message_id):
+                del pending[key]
+    try:
+        _close_pending_follow(message_id)
+    except sqlite3.Error as error:
+        log.warning("Suivi de l’abonnement non effacé (%s)", type(error).__name__)
 
 
 def db_new_skip(message_id: int, url: str, action: str) -> bool:
@@ -284,31 +307,45 @@ async def report_owner(text: str, photo: str | None = None) -> None:
 def _button_index(msg, allowed) -> int | None:
     matches = []
     for i, btn in enumerate(_flatten_buttons(msg)):
-        label = re.sub(r"^\W+|\W+$", "", (getattr(btn, "text", "") or "").lower())
+        label = re.sub(r"^\W+|\W+$", "", str(getattr(btn, "text", "") or "").lower())
         if label in allowed and not getattr(btn, "url", None):
             matches.append(i)
     return matches[0] if len(matches) == 1 else None
 
 
+async def _send_task_action(send, *args) -> None:
+    """Borner l’envoi sans rejouer une action dont la réception est incertaine."""
+    from telethon.errors import FloodWaitError
+
+    timeout = automation.task_timeout(CFG)
+    try:
+        await asyncio.wait_for(send(*args), timeout=timeout)
+    except FloodWaitError as error:
+        _note_flood_wait(error.seconds)
+        await _wait_while_running(max(1, error.seconds))
+        raise
+
+
 async def _skip_task(msg, action: str, alternate=None) -> TaskResult | None:
     """La tâche est déjà réservée en base. Le clavier peut accompagner le texte du commentaire."""
     _require_access()
-    if STOP_REQUESTED:
-        return None
-    index = _button_index(msg, SKIP_WORDS)
-    if index is None and alternate is not None and alternate is not msg:
-        msg = alternate
-        index = _button_index(msg, SKIP_WORDS)
-    if index is None:
-        if RUN_ACTIVE and action == "follow" and action in TASK_TYPES:
-            await report_owner("⚠️ Follow non vérifié et aucun bouton Skip unique. Vérifie la tâche dans SMM Kingdom.")
-            return "failed"
-        log.info("Tâche %s ignorée : aucun bouton Skip unique, reprise au menu.", action)
+    if STOP_REQUESTED or DRY_RUN:
         return None
     try:
+        message_id = msg.id
+        index = _button_index(msg, SKIP_WORDS)
+        if index is None and alternate is not None and alternate is not msg:
+            msg = alternate
+            index = _button_index(msg, SKIP_WORDS)
+        if index is None:
+            if RUN_ACTIVE and action == "follow" and action in TASK_TYPES:
+                await report_owner("⚠️ Abonnement non confirmé. Impossible de choisir le bouton Skip. Cette tâche ne compte pas.")
+                return "failed"
+            log.info("Tâche %s ignorée : aucun bouton Skip unique, reprise au menu.", action)
+            return None
         if action == "follow":
-            _close_pending_follow(msg.id)
-        await msg.click(index)
+            _discard_follow(message_id)
+        await _send_task_action(msg.click, index)
     except Exception as error:
         log.warning("Skip non cliqué (%s)", type(error).__name__)
         return "failed"
@@ -320,10 +357,6 @@ def _require_access() -> None:
     # Au réveil de Termux, les travaux en cours peuvent reprendre avant le minuteur.
     if ACCESS is None or not ACCESS.active:
         raise asyncio.CancelledError
-
-
-class UnresolvedFollow(RuntimeError):
-    """La navigation doit s’arrêter tant que la preuve reste ambiguë."""
 
 
 def _requests_proof(msg, text):
@@ -346,7 +379,8 @@ async def _recapture_follow(key, run) -> str:
     task = automation.make_task(key[2], "follow", cfg=CFG, account=account)
     task["verify_follow"] = True
     log.info("Capture du Follow manquante : nouvelle vérification sans clic.")
-    await asyncio.wait_for(execute_task(task), timeout=float(CFG.get("task_timeout_seconds", 180)))
+    timeout = automation.task_timeout(CFG)
+    await asyncio.wait_for(execute_task(task), timeout=timeout)
     if (task.get("skip_reason") or task.get("requested") or not task.get("screenshot")
             or not Path(task["screenshot"]).is_file()):
         raise automation.UnconfirmedClick("Abonnement non confirmé sur le profil demandé.")
@@ -366,7 +400,7 @@ async def _send_proof(msg, *, key=None) -> bool | str:
         keys = [key for key in PENDING_PROOF if key[0] == DISTRIBUTOR_ID and
                 (reply is None or key[1] == reply)]
         if len(keys) != 1 or (reply is None and keys[0] != LAST_TASK) or msg.id <= keys[0][1]:
-            await report_owner("⚠️ Preuve non envoyée : impossible d’identifier un seul Follow récent.")
+            await report_owner("⚠️ Capture non envoyée. Je ne sais pas à quel abonnement elle correspond.")
             return False
         key = keys[0]
     proof = PENDING_PROOF.pop(key)  # une seule prise en charge, même si deux demandes arrivent
@@ -381,15 +415,15 @@ async def _send_proof(msg, *, key=None) -> bool | str:
             _require_access()
         index = _button_index(msg, UPLOAD_WORDS)
         if index is not None:
-            await msg.click(index)
+            await _send_task_action(msg.click, index)
         _require_access()
         # L’accusé peut arriver pendant que Telethon attend encore la fin de l’envoi.
         _close_pending_follow(key[1])  # après un envoi incertain, ne pas renvoyer au redémarrage
         COMPLETE_PENDING[key] = (time.monotonic() + 120, run)
-        await CLIENT.send_file(DISTRIBUTOR_ID, shot)
+        await _send_task_action(CLIENT.send_file, DISTRIBUTOR_ID, shot)
     except automation.UnconfirmedClick:
         COMPLETE_PENDING.pop(key, None)
-        log.info("Follow non confirmé : preuve abandonnée en Skip (%s)", key[2])
+        log.info("Abonnement non confirmé. Capture abandonnée.")
         return "skip"
     except Exception as error:
         COMPLETE_PENDING.pop(key, None)
@@ -423,7 +457,8 @@ async def _comment_report(text: str, photo: str | None = None) -> None:
 
 
 async def execute_and_validate(msg, url: str, action: str, *, single: bool, account=None,
-                               comment_text: str | None = None, verify_follow: bool = False) -> TaskResult:
+                               comment_text: str | None = None, verify_follow: bool = False,
+                               task_id: int | None = None) -> TaskResult:
     """Termine l’action dans le navigateur avant d’envoyer sa validation au distributeur."""
     _require_access()
     if DRY_RUN:
@@ -432,15 +467,15 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         return "skip"  # aucune tâche « visite » : seuls Like, Follow, Commentaire et Story existent
     follow = action == "follow"
     notify = _comment_report if action == "comment" else report_owner
-    task = automation.make_task(url, action if action in ("like", "follow", "comment") else "",
-                                cfg=CFG, account=account)
+    task = automation.make_task(url, action, cfg=CFG, account=account)
     try:
         if action == "comment":
             if not single or not comment_text or not _comment_allowed():
                 return "failed"
             task.update(comment_text=comment_text, comment_allowed=_comment_allowed)
         task["verify_follow"] = verify_follow
-        await asyncio.wait_for(execute_task(task), timeout=float(CFG.get("task_timeout_seconds", 180)))
+        timeout = automation.task_timeout(CFG)
+        await asyncio.wait_for(execute_task(task), timeout=timeout)
         _require_access()
         if task.get("skip_reason"):
             log.info("Action %s indisponible : %s", action, task["skip_reason"])
@@ -449,8 +484,9 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
             raise RuntimeError("Commentaire non confirmé. Vérifie la publication avant de continuer.")
     except Exception as error:
         reason = automation.failure_reason(error)
-        log.error("Échec SMM : %s", reason)
-        await notify(f"❌ [SMM] Échec : {automation.action_label(task)}\n{url}\n{reason}",
+        log.warning("Tâche SMM en échec (%s)", type(error).__name__)
+        title = "Tâche ignorée" if RUN_ACTIVE else "Échec"
+        await notify(f"⚠️ [SMM] {title} · {automation.action_label(task)}\n{url}\n{reason}",
                      photo=task.get("screenshot"))
         return "failed"
     shot = task.get("screenshot")
@@ -477,19 +513,21 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         index = _button_index(msg, allowed)
     if index is not None:
         try:
-            await msg.click(index)
+            await _send_task_action(msg.click, index)
         except Exception as error:
             log.warning("Validation SMM impossible (%s)", type(error).__name__)
-            await notify(f"⚠️ [SMM] Validation non envoyée.\n{url}", photo=shot)
+            await notify(f"⚠️ [SMM] Impossible de confirmer la validation. Cette tâche ne compte pas.\n{url}", photo=shot)
             return "failed"
     if follow:
-        await report_owner(f"⏳ [SMM] Abonnement effectué, preuve en attente de validation.\n{url}", photo=shot)
+        await report_owner(f"⏳ [SMM] Abonnement effectué. J’attends que SMM Kingdom demande la capture.\n{url}", photo=shot)
         return "proof"
     if index is None:
-        message = ("Commentaire publié. Termine la validation dans SMM Kingdom." if action == "comment"
-                   else "Aucun bouton de validation identifié.")
+        message = ("Commentaire publié, mais le bouton de validation est introuvable." if action == "comment"
+                   else "Impossible de choisir le bouton de validation. Cette tâche ne compte pas.")
         await notify(f"⚠️ [SMM] {message}\n{url}", photo=shot)
         return "failed"
+    # Le commentaire peut avoir son clavier dans un second message.
+    _mark_validated((DISTRIBUTOR_ID, task_id if task_id is not None else msg.id, url), action)
     _count_executed_task(action)
     if action != "comment":
         await report_owner(f"✅ [SMM] {action} effectué\n{url}\nValidation envoyée au distributeur.", photo=shot)
@@ -540,6 +578,26 @@ def _account_key_for(domain: str | None, candidate: str | None = None) -> str | 
 
 
 async def on_message(msg, account=None) -> TaskResult | None:
+    before = RUN_DONE
+    try:
+        return await _handle_message(msg, account)
+    except Exception as error:
+        log.warning("Message SMM ignoré (%s)", type(error).__name__)
+        if RUN_DONE > before:
+            return "next"  # Une notification peut échouer après la validation.
+        if not RUN_ACTIVE or DRY_RUN or STOP_REQUESTED or getattr(msg, "out", False):
+            return None
+        if LAST_TASK and LAST_TASK[:2] == (DISTRIBUTOR_ID, getattr(msg, "id", None)):
+            try:
+                db_new_skip(msg.id, LAST_TASK[2], "")
+            except sqlite3.Error as db_error:
+                log.warning("Tâche ignorée non enregistrée (%s)", type(db_error).__name__)
+            _discard_follow(msg.id)
+            return await _skip_task(msg, "")
+        return None
+
+
+async def _handle_message(msg, account) -> TaskResult | None:
     global LAST_FINISHED, LAST_TASK, SELECTED_ACCOUNT
     _require_access()
     await _process_flagged([msg])
@@ -564,7 +622,9 @@ async def on_message(msg, account=None) -> TaskResult | None:
     proof_saved = bool(_PROOF_SAVED_RE.search(text))
     if not urls and not proof_saved and _PROOF_WORDS.search(text):
         if PENDING_PROOF and _requests_proof(msg, text):
-            await _send_proof(msg)
+            sent = await _send_proof(msg)
+            if sent is not True:
+                return "failed"
         return
     if not urls and COMPLETE_PENDING and CLIENT is not None:
         index = _button_index(msg, COMPLETE_WORDS)
@@ -578,16 +638,17 @@ async def on_message(msg, account=None) -> TaskResult | None:
                 _, run = COMPLETE_PENDING.pop(key)
                 try:
                     if index is not None:
-                        await msg.click(index)
+                        await _send_task_action(msg.click, index)
                     else:
-                        await CLIENT.send_message(DISTRIBUTOR_ID, "✅Completed")
+                        await _send_task_action(CLIENT.send_message, DISTRIBUTOR_ID, "✅Completed")
                 except Exception as error:
                     log.warning("Confirmation Follow non envoyée (%s)", type(error).__name__)
-                    await report_owner(f"⚠️ Confirmation non envoyée après la capture.\n{key[2]}")
-                    return
+                    await report_owner(f"⚠️ Capture envoyée. Impossible de confirmer la réception de la validation finale.\n{key[2]}")
+                    return "failed"
+                _mark_validated(key, "follow")
                 if run is not None and run is AUTOMATION_TASK:
                     _count_executed_task("follow")
-                await report_owner(f"✅ Follow confirmé auprès du distributeur après la capture.\n{key[2]}")
+                await report_owner(f"✅ Abonnement confirmé auprès de SMM Kingdom.\n{key[2]}")
                 return
     if STOP_REQUESTED:
         return  # preuve/Complet ci-dessus : fin d'une tâche déjà exécutée, toujours traités
@@ -623,18 +684,12 @@ async def on_message(msg, account=None) -> TaskResult | None:
                 action = guess_action(text, url)
                 if action == "comment" and not RUN_ACTIVE:
                     return
-                if action not in SMM_TASK_TYPES["all"]:
+                if action not in TASK_TYPES or (RUN_ACTIVE and len(urls) != 1):
                     if not db_new_skip(msg.id, url, action):
                         return
+                    if len(urls) != 1:
+                        log.warning("Tâche ignorée car plusieurs liens sont possibles.")
                     return await _skip_task(msg, action)
-                if action not in TASK_TYPES:
-                    if not db_new_skip(msg.id, url, action):
-                        return
-                    return await _skip_task(msg, action)
-                if RUN_ACTIVE and len(urls) != 1:
-                    log.error("Plusieurs liens dans la même tâche : %s", urls)
-                    await report_owner("⚠️ [SMM] Plusieurs liens dans la même tâche : traitement manuel nécessaire.")
-                    return "failed"
                 domain = _domain_for_url(url)
                 selected = account or _account_key_for(domain)
                 if domain == "instagram.com" and not selected:
@@ -651,28 +706,24 @@ async def on_message(msg, account=None) -> TaskResult | None:
                     return
                 comment_text, validation_message, text_message = None, msg, msg
                 if action == "comment":
-                    if not comments.post_id(url) or getattr(msg, "fwd_from", None):
-                        await _comment_report("💬 Commentaire à traiter manuellement dans SMM Kingdom.")
-                        return "failed"
-                    try:
+                    if comments.post_id(url) and not getattr(msg, "fwd_from", None):
                         comment_text, text_message = await comments.read_task_text(
                             CLIENT, DISTRIBUTOR_ENTITY or DISTRIBUTOR_ID, msg, allowed=_comment_allowed)
-                    except Exception as error:
-                        log.warning("Lecture du commentaire impossible (%s)", type(error).__name__)
-                        text_message = msg
                     if not _comment_allowed():
                         return
                     if not comment_text:
-                        await _comment_report("💬 Texte du commentaire introuvable ou ambigu. Vérifie la tâche dans SMM Kingdom.")
-                        return "failed"
+                        log.warning("Commentaire ignoré car le texte ou la publication est ambigu.")
+                        if db_new_skip(msg.id, url, action):
+                            return await _skip_task(msg, action)
+                        return
                     if _button_index(msg, VALIDATE_WORDS) is None:
                         validation_message = text_message
                 if verify_follow or db_new_task(msg.id, url, action, account=selected if RUN_ACTIVE else None):
                     result = await execute_and_validate(
                         validation_message, url, action, single=len(urls) == 1,
-                        account=selected, comment_text=comment_text, verify_follow=verify_follow)
+                        account=selected, comment_text=comment_text, verify_follow=verify_follow, task_id=msg.id)
                     LAST_FINISHED = time.monotonic()
-                    if result == "skip":
+                    if result == "skip" or (result == "failed" and RUN_ACTIVE):
                         return await _skip_task(msg, action, text_message)
                     if len(urls) == 1:
                         return result
@@ -712,7 +763,8 @@ async def _history_messages(client, entity, limit):
         started = time.monotonic()
         LAST_HISTORY_CALL = started
         try:
-            messages = await client.get_messages(entity, limit=limit)
+            timeout = min(20.0, automation.task_timeout(CFG))
+            messages = await asyncio.wait_for(client.get_messages(entity, limit=limit), timeout=timeout)
         except FloodWaitError as error:
             LAST_HISTORY_CALL = time.monotonic()
             _note_flood_wait(error.seconds)
@@ -731,17 +783,17 @@ async def send_and_wait(client, entity, text: str, timeout: float = 20, interval
     _require_access()
     if DRY_RUN:
         raise RuntimeError("Envoi bloqué en lecture seule.")
-    if RUN_ACTIVE and (STOP_REQUESTED):
+    if RUN_ACTIVE and STOP_REQUESTED:
         return []
     msgs = await _history_messages(client, entity, 1)
     _require_access()
-    if RUN_ACTIVE and (STOP_REQUESTED):
+    if RUN_ACTIVE and STOP_REQUESTED:
         return []
     before = msgs[0].id if msgs else 0
-    await client.send_message(entity, text)
+    await asyncio.wait_for(client.send_message(entity, text), timeout=automation.task_timeout(CFG))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if RUN_ACTIVE and (STOP_REQUESTED):
+        if RUN_ACTIVE and STOP_REQUESTED:
             return []
         msgs = await _history_messages(client, entity, 5)
         new = [m for m in msgs if getattr(m, "id", 0) > before and not getattr(m, "out", False)
@@ -749,7 +801,7 @@ async def send_and_wait(client, entity, text: str, timeout: float = 20, interval
         if new:
             if RUN_ACTIVE and all(getattr(m, "photo", None) and not comments.message_text(m).strip()
                                   and not getattr(m, "buttons", None) for m in new):
-                raise UnresolvedFollow("SMM Kingdom a répondu par une image seule. Vérifie la conversation.")
+                raise RuntimeError("SMM Kingdom a répondu par une image seule. Nouvelle lecture nécessaire.")
             return list(reversed(new))
         await _sleep_poll(POLL_INTERVAL if POLL_INTERVAL > 1.0 else float(interval))
     return []
@@ -814,30 +866,24 @@ async def _rotation_profiles(domain: str | None) -> dict[str, str]:
     return labels
 
 
-def _remember_flagged(messages) -> None:
-    """Mémorise les comptes signalés par le distributeur ; un /fix_<pseudo> sortant les débloque."""
-    for msg in sorted(messages or [], key=lambda item: getattr(item, "id", 0)):
+def _remember_flagged(messages) -> dict[str, tuple[int, str]]:
+    """Traiter les alertes et les commandes de résolution dans l’ordre chronologique."""
+    active = {}
+    for msg in sorted(messages or (), key=lambda item: getattr(item, "id", 0)):
         text = comments.message_text(msg)
         if getattr(msg, "out", False):
             for pseudo in re.findall(r"/fix_([\w.\-]+)", text, re.I):
-                FLAGGED_ACCOUNTS.discard(pseudo.casefold())
-            continue
-        pseudo = flagged_account(text)
-        if pseudo:
+                key = pseudo.casefold()
+                FLAGGED_ACCOUNTS.discard(key)
+                active.pop(key, None)
+        elif (pseudo := flagged_account(text)):
             FLAGGED_ACCOUNTS.add(pseudo)
+            active[pseudo] = (getattr(msg, "id", 0), text)
+    return active
 
 
 async def _process_flagged(messages) -> None:
-    ordered = sorted(messages or [], key=lambda item: getattr(item, "id", 0))
-    _remember_flagged(ordered)
-    active = {}
-    for msg in ordered:
-        text = comments.message_text(msg)
-        if getattr(msg, "out", False):
-            for pseudo in re.findall(r"/fix_([\w.\-]+)", text, re.I):
-                active.pop(pseudo.casefold(), None)
-        elif (pseudo := flagged_account(text)):
-            active[pseudo] = (getattr(msg, "id", 0), text)
+    active = _remember_flagged(messages)
     for pseudo, (message_id, text) in active.items():
         key = pseudo, message_id
         if key not in FLAGGED_REPORTED:
@@ -856,10 +902,10 @@ async def _process_flagged(messages) -> None:
             await CLIENT.send_message(DISTRIBUTOR_ENTITY or DISTRIBUTOR_ID, f"/fix_{pseudo}")
         except Exception as error:
             AUTO_FIX_SENT.discard(key)
-            log.warning("Commande /fix_%s non envoyée (%s)", pseudo, type(error).__name__)
+            log.warning("Commande de résolution non envoyée (%s)", type(error).__name__)
             continue
         FLAGGED_ACCOUNTS.discard(pseudo)
-        log.info("Warning compte traité avec /fix_%s", pseudo)
+        log.info("Commande de résolution envoyée.")
 
 
 def _detected_distributor_accounts(messages, domain: str) -> list[str]:
@@ -923,14 +969,16 @@ def _resume_follow(recent, profiles):
                 for label, profile in profiles.items():
                     if profile == account:
                         return msg, label
-                raise UnresolvedFollow("Le compte du Follow en attente n’est plus connecté. Vérifie SMM Kingdom.")
+                return msg, None  # Le profil enregistré n’est plus connecté.
+            if reminder and not db_new_task(msg.id, urls[0], "follow", record=False):
+                return None  # Rappel tardif d’une tâche déjà validée ou ignorée.
             # Tâche arrivée entre deux lectures : le pseudo envoyé juste avant doit être identifiable.
             if reminder and i + 1 < len(recent) and getattr(recent[i + 1], "out", False):
                 label = _account_label_key(comments.message_text(recent[i + 1]))
                 if label in profiles and db_new_task(msg.id, urls[0], "follow", account=profiles[label]):
                     return msg, label
-            if reminder:
-                raise UnresolvedFollow("Impossible de rattacher le rappel à un Follow non validé. Vérifie SMM Kingdom.")
+            if reminder and db_new_skip(msg.id, urls[0], "follow"):
+                return msg, None
         break
     return None
 
@@ -949,6 +997,12 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
         pending = _resume_follow(recent, profiles)
         if pending:
             msg, label = pending
+            if label is None:
+                SELECTED_ACCOUNT = None
+                log.warning("Abonnement ignoré. Aucun compte connecté ne correspond au rappel.")
+                if await _skip_task(msg, "follow") != "skip":
+                    _discard_follow(msg.id)
+                return ([], [], []), "", list(previous_candidates)
             SELECTED_ACCOUNT = profiles[label]
             return ([], [], [msg]), label, list(previous_candidates)
     incoming = [msg for msg in recent if not getattr(msg, "out", False)]
@@ -1295,7 +1349,7 @@ def _companion_state(connected=None):
     rows = _account_rows(connected)
     mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
     lines = [f"Écoute active · {mode}"]
-    if label := TASK_TYPE_LABELS.get(TASK_TYPES):
+    if (RUN_ACTIVE or TASK_TYPES != SMM_TASK_TYPES["both"]) and (label := TASK_TYPE_LABELS.get(TASK_TYPES)):
         lines.append(f"Tâches : {label}")
     if RUN_TARGET:
         etat = "en cours" if RUN_ACTIVE else "terminée" if RUN_DONE >= RUN_TARGET else "arrêtée"
@@ -1432,6 +1486,7 @@ async def _task_replies(entity, after: int, before_proof: int | None) -> list | 
     while not STOP_REQUESTED and (not RUN_TARGET or RUN_DONE < RUN_TARGET) \
             and time.monotonic() < deadline:
         recent = await _history_messages(CLIENT, entity, 12)
+        proof_failed = False
         for msg in reversed(recent):
             if getattr(msg, "out", False) or msg.id <= after:
                 continue
@@ -1440,12 +1495,15 @@ async def _task_replies(entity, after: int, before_proof: int | None) -> list | 
                 tasks.append(msg)
             else:
                 no_tasks = no_tasks or bool(distributor_account_status(comments.message_text(msg)))
-                await on_message(msg)
+                if await on_message(msg) == "failed":
+                    proof_failed = True
+        if before_proof is not None and proof_failed:
+            return tasks
         if (tasks or no_tasks) and (before_proof is None or RUN_DONE > before_proof):
             return tasks
         if not RUN_TARGET or RUN_DONE < RUN_TARGET:
             await _sleep_poll(POLL_INTERVAL)
-    return [] if STOP_REQUESTED or (RUN_TARGET and RUN_DONE >= RUN_TARGET) else None
+    return tasks or None
 
 
 async def _wait_while_running(seconds: int) -> None:
@@ -1455,16 +1513,47 @@ async def _wait_while_running(seconds: int) -> None:
         await asyncio.sleep(min(0.5, remaining))
 
 
+async def _next_replies(entity, message_id: int, before_proof: int | None) -> list:
+    try:
+        return await _task_replies(entity, message_id, before_proof) or []
+    except Exception as error:
+        log.warning("Réponse de SMM Kingdom indisponible (%s). Reprise au menu.", type(error).__name__)
+        return []
+
+
+async def _run_steps(steps, entity) -> list:
+    """Conserver le compte pour les réponses directes, sinon reprendre au menu."""
+    for step in steps or ():
+        if STOP_REQUESTED or not RUN_ACTIVE:
+            break
+        before = RUN_DONE
+        result = await on_message(step, account=SELECTED_ACCOUNT)
+        if STOP_REQUESTED or not RUN_ACTIVE:
+            break
+        if result is None:
+            continue
+        if result == "failed":
+            _discard_follow(step.id)
+            continue
+        replies = await _next_replies(entity, step.id, before if result == "proof" else None)
+        if result == "proof" and RUN_DONE == before and RUN_ACTIVE and not STOP_REQUESTED:
+            log.warning("Abonnement non confirmé. Tâche ignorée.")
+            if not replies and await _skip_task(step, "follow") == "skip":
+                return await _next_replies(entity, step.id, None)
+            _discard_follow(step.id)
+        return replies
+    return []
+
+
 async def _automation_loop(controller: int) -> None:
     """Boucle précise : RUN_TARGET tâches exactement, ou sans limite si RUN_TARGET vaut 0."""
     from telethon.errors import FloodWaitError
 
-    global RUN_ACTIVE, STOP_REQUESTED, AUTOMATION_TASK, SELECTED_ACCOUNT, RUN_BROWSER
+    global RUN_ACTIVE, AUTOMATION_TASK, SELECTED_ACCOUNT, RUN_BROWSER
     tried: set[str] = set()
     continuation = []
     last_account, last_candidates = "", []
     reason = "Aucune nouvelle tâche reçue chez le distributeur."
-    safety_reason = None
     cancelled = False
     try:
         entity = DISTRIBUTOR_ENTITY or DISTRIBUTOR_ID
@@ -1488,10 +1577,6 @@ async def _automation_loop(controller: int) -> None:
                 try:
                     (_, prompts, steps), chosen, candidates = await _navigate(
                         CLIENT, entity, NETWORK, 20, 1, tried, profiles=profiles, previous_candidates=last_candidates)
-                except UnresolvedFollow as error:
-                    STOP_REQUESTED = True
-                    safety_reason = str(error)
-                    return
                 except FloodWaitError as error:
                     SELECTED_ACCOUNT = None
                     _note_flood_wait(error.seconds)
@@ -1501,7 +1586,7 @@ async def _automation_loop(controller: int) -> None:
                 except Exception as error:
                     SELECTED_ACCOUNT = None
                     log.warning("Demande de tâche suivante impossible (%s)", type(error).__name__)
-                    await asyncio.sleep(2)
+                    await _wait_while_running(2)
                     continue
             if STOP_REQUESTED or not RUN_ACTIVE:
                 break
@@ -1526,34 +1611,9 @@ async def _automation_loop(controller: int) -> None:
                     elif unavailable == "flagged":
                         await _process_flagged(steps)
                     steps = []
-            for step in steps or []:
-                if STOP_REQUESTED or (RUN_TARGET and RUN_DONE >= RUN_TARGET):
-                    break
-                before_step = RUN_DONE
-                result = await on_message(step, account=SELECTED_ACCOUNT)
-                if result is None:
-                    continue
-                if result == "failed":
-                    STOP_REQUESTED = True
-                    safety_reason = "La tâche n’a pas été validée. Vérifie le dernier rapport et la conversation SMM Kingdom."
-                    return
-                if STOP_REQUESTED or (RUN_TARGET and RUN_DONE >= RUN_TARGET):
-                    break
-                try:
-                    replies = await _task_replies(entity, step.id, before_step if result == "proof" else None)
-                except Exception as error:
-                    log.warning("Réponse de SMM Kingdom indisponible (%s)", type(error).__name__)
-                    STOP_REQUESTED = True
-                    safety_reason = "Impossible de lire la réponse de SMM Kingdom après la dernière tâche."
-                    return
-                if replies is None and result == "proof" and RUN_DONE == before_step:
-                    STOP_REQUESTED = True
-                    safety_reason = "SMM Kingdom n’a pas confirmé la capture du Follow dans le délai prévu."
-                    return
-                continuation = replies or []
-                if not continuation:
-                    chosen, candidates = last_account, last_candidates
-                break
+            continuation = await _run_steps(steps, entity)
+            if not chosen and steps and not continuation:
+                chosen = last_account
             if STOP_REQUESTED or (RUN_TARGET and RUN_DONE >= RUN_TARGET):
                 break
             if continuation:
@@ -1583,8 +1643,6 @@ async def _automation_loop(controller: int) -> None:
         if not cancelled:
             if RUN_TARGET and RUN_DONE >= RUN_TARGET:
                 reason = "Objectif atteint."
-            elif safety_reason:
-                reason = safety_reason
             elif stopped or STOP_REQUESTED:
                 reason = "Arrêt demandé."
             log.info("Automatisation terminée : %s", reason)
@@ -1634,9 +1692,9 @@ async def control(text: str, controller: int) -> None:
                 "Pour lancer des tâches : règle SMM_DRY_RUN=false dans smm/.env, puis relance python -m smm.")
             return
         if AUTOMATION_TASK is not None and not AUTOMATION_TASK.done():
-            reply = (f"⏳ Automatisation déjà en cours : {RUN_DONE} tâche(s) (illimitée, arrêt manuel)."
+            reply = (f"⏳ Automatisation déjà en cours, sans limite. Tâches validées · {RUN_DONE}. Touche ⏹ Stop pour arrêter."
                      if not RUN_TARGET else
-                     f"⏳ Automatisation déjà en cours : {RUN_DONE}/{RUN_TARGET} tâche(s).")
+                     f"⏳ Automatisation déjà en cours. Tâches validées · {RUN_DONE}/{RUN_TARGET}.")
         elif AUTH_TASK is not None and not AUTH_TASK.done():
             reply = "⏳ Termine l’authentification en cours sur cet appareil, puis relance l’automatisation."
         elif TASK_LOCK.locked():
@@ -1651,7 +1709,7 @@ async def control(text: str, controller: int) -> None:
             AUTOMATION_TASK = asyncio.create_task(_automation_loop(controller))
             reply = ("▶ Automatisation commencée sans objectif. Touche ⏹ Stop pour l’arrêter."
                      if not count else
-                     f"▶ Automatisation commencée. Arrêt automatique après {count} tâche{'s' if count > 1 else ''}.")
+                     f"▶ Automatisation commencée. Arrêt après {count} tâche{'s' if count > 1 else ''} validée{'s' if count > 1 else ''}.")
         await _send_state_sync(controller)
         await _send_controller_notice(CLIENT, controller, reply)
         return
@@ -1682,11 +1740,12 @@ async def control(text: str, controller: int) -> None:
         mode = "Lecture seule" if DRY_RUN else "Exécution réelle"
         reply = f"📱 Telegram connecté · Écoute active\n{NETWORK.title()} · {mode}"
     if action == "stats":
-        prefix = f"{'dry' if DRY_RUN else 'live'}:{DISTRIBUTOR_ID}:%"
+        prefix = f"{'dry' if DRY_RUN else 'live'}:{DISTRIBUTOR_ID}:*"
         with closing(sqlite3.connect(DB_PATH)) as db:
-            counts = dict(db.execute("SELECT action, COUNT(*) FROM seen WHERE key LIKE ? GROUP BY action",
-                                     (prefix,)))
-        total = sum(counts.get(action, 0) for action in ("like", "follow", "comment", "story"))
+            counts = dict(db.execute(
+                "SELECT action, COUNT(*) FROM seen WHERE key GLOB ? AND key NOT GLOB '*:skip' GROUP BY action",
+                (prefix,)))
+        total = sum(counts.get(action, 0) for action in SMM_TASK_TYPES["all"])
         reply += (f"\nTâches effectuées : {total}\n"
                   f"Like : {counts.get('like', 0)} · Follow : {counts.get('follow', 0)} · "
                   f"Commentaire : {counts.get('comment', 0)} · Story : {counts.get('story', 0)}")

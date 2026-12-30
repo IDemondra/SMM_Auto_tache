@@ -1034,6 +1034,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
 def action_label(task: dict) -> str:
     """Action réellement demandée par l'utilisateur (pas le type de lien)."""
     instr = (task.get("instruction") or "").lower()
+    if instr == "story":
+        return "📖 Story"
     if instr == "comment":
         return "💬 Commentaire"
     if "follow" in instr or "suivre" in instr:
@@ -1049,10 +1051,14 @@ def action_label(task: dict) -> str:
 
 def failure_reason(error: Exception) -> str:
     if isinstance(error, asyncio.TimeoutError) or type(error).__name__ == "TimeoutError":
-        return "Délai dépassé. Vérifie la capture avant de relancer."
+        return "Délai dépassé. Le résultat de cette tâche est incertain."
     if isinstance(error, RuntimeError) and str(error):
         return str(error)[:400]
-    return f"Action interrompue ({type(error).__name__}). Vérifie la capture."
+    return f"Action interrompue ({type(error).__name__}). Le résultat est incertain."
+
+
+def task_timeout(cfg: dict) -> float:
+    return float(cfg.get("task_timeout_seconds", 180))
 
 
 async def wait_between_tasks(last_finished: float | None, cfg: dict) -> None:
