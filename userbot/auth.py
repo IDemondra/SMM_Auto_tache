@@ -53,7 +53,7 @@ async def _open_auth_window(prof: dict, *, wait_for_close: bool = False) -> str:
                 runtime.log.warning("Chargement de %s incomplet; Chromium reste ouvert pour la vérification manuelle.",
                                     prof["domain"])
             if wait_for_close:
-                await page.wait_for_event("close")
+                await page.wait_for_event("close", timeout=0)  # 0 = aucun délai, fermeture manuelle seule
                 outcome = "closed"
             else:
                 outcome = await _wait_for_session(page, prof, float(runtime.CFG.get("auth_timeout_seconds", 300)))
