@@ -6,7 +6,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from .. import automation as runtime
 from ..config.paths import profile_path
 from .chromium import _context_kw, _launch_kw
-from .profiles import _INSTAGRAM_VIEWER, profile_key
+from .profiles import _INSTAGRAM_VIEWER, InstagramSessionChallenge, instagram_session_issue, profile_key
 
 
 async def _dismiss_interstitial(page) -> None:
@@ -39,6 +39,9 @@ class TaskBrowser:
 
     async def check_user(self, prof):
         # Certaines pages ne publient pas le pseudo. Le profil et la session restent obligatoires.
+        issue = instagram_session_issue(self._page.url)
+        if issue:
+            raise InstagramSessionChallenge(issue)
         viewer = await self._page.evaluate(_INSTAGRAM_VIEWER)
         if not viewer:
             return

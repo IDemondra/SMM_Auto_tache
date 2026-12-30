@@ -94,6 +94,29 @@ async def _next_round(reason: str, tried: set[str], profiles: dict[str, str],
             runtime.RUN_BROWSER.set_profiles(profiles)
 
 
+def _apply_blocked_profiles(profiles: dict[str, str], retry: list[tuple[int, dict]]) -> None:
+    if not runtime.BLOCKED_ACCOUNTS:
+        return
+    configured = automation.profiles_for_domain("instagram.com", runtime.CFG)
+    for key, reason in tuple(runtime.BLOCKED_ACCOUNTS.items()):
+        prof = next((item for item in configured if automation.profile_key(item) == key), None)
+        if prof is None:
+            runtime.log.warning("Compte Instagram ignoré. Profil local introuvable (%s).", reason)
+            continue
+        for label, profile_key in tuple(profiles.items()):
+            if profile_key == key:
+                profiles.pop(label, None)
+        number = next((i for i, item in enumerate(configured, 1) if item is prof), 0)
+        if number and not any(item is prof for _, item in retry):
+            retry.append((number, prof))
+        runtime.log.warning(
+            "Profil Instagram n°%d (@%s) retiré de la rotation. %s Reconnexion manuelle requise.",
+            number, prof.get("account") or key, reason)
+    runtime.BLOCKED_ACCOUNTS.clear()
+    if runtime.RUN_BROWSER is not None:
+        runtime.RUN_BROWSER.set_profiles(profiles)
+
+
 async def _automation_loop(controller: int) -> None:
     """Boucle précise : RUN_TARGET tâches exactement, ou sans limite si RUN_TARGET vaut 0."""
     from telethon.errors import FloodWaitError
@@ -112,6 +135,8 @@ async def _automation_loop(controller: int) -> None:
         async with runtime.TASK_LOCK:
             profiles = await runtime._rotation_profiles(domain, retry=retry)
         runtime.RUN_BROWSER = automation.TaskBrowser(profiles)
+        runtime.BLOCKED_ACCOUNTS.clear()
+        await runtime._send_state_sync(controller)
         account_menu = AccountMenu()
         runtime.FLAGGED_ACCOUNTS.clear()
         runtime.AUTO_FIX_SENT.clear()
@@ -163,6 +188,7 @@ async def _automation_loop(controller: int) -> None:
                         await _process_flagged(steps)
                     steps = []
             continuation = await _run_steps(steps, entity)
+            _apply_blocked_profiles(profiles, retry)
             if not chosen and steps and not continuation:
                 chosen = last_account
             if runtime.STOP_REQUESTED or (runtime.RUN_TARGET and runtime.RUN_DONE >= runtime.RUN_TARGET):

@@ -32,9 +32,10 @@ async def _wait_for_session(page, prof: dict, timeout: float, interval: float = 
 
 
 async def _open_auth_window(prof: dict, *, wait_for_close: bool = False) -> str:
-    """Ouvre une fenêtre visible sur l'appareil de l'utilisateur et attend sa connexion."""
+    """Ouvre Chromium local; le parcours manuel peut attendre sa fermeture sans délai."""
     launch_kw = automation._launch_kw(runtime.CFG, headless=False)
     from playwright.async_api import async_playwright
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
 
     data_dir = prof.get("user_data_dir") or f"sessions/{prof['domain'].split('.')[0]}"
     async with async_playwright() as pw:
@@ -45,8 +46,12 @@ async def _open_auth_window(prof: dict, *, wait_for_close: bool = False) -> str:
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
             if not prof.get("user_data_dir") and prof.get("cookies_file"):
                 await automation._load_cookies(page, prof, runtime.BASE)
-            await page.goto(prof.get("url") or f"https://{prof['domain']}",
-                            wait_until="domcontentloaded", timeout=60000)
+            try:
+                await page.goto(prof.get("url") or f"https://{prof['domain']}",
+                                wait_until="domcontentloaded", timeout=60000)
+            except PlaywrightTimeout:
+                runtime.log.warning("Chargement de %s incomplet; Chromium reste ouvert pour la vérification manuelle.",
+                                    prof["domain"])
             if wait_for_close:
                 await page.wait_for_event("close")
                 outcome = "closed"
@@ -167,7 +172,7 @@ async def _run_auth(prof: dict, label: str, controller: int, created: bool = Fal
     domain = prof["domain"]
     key = automation.profile_key(prof)
     try:
-        outcome = await runtime._open_auth_window(prof, wait_for_close=open_existing)
+        outcome = await runtime._open_auth_window(prof, wait_for_close=True)
     except Exception as error:
         runtime.log.warning("Connexion %s impossible (%s)", domain, type(error).__name__)
         outcome = "error"
@@ -248,7 +253,8 @@ async def start_auth(domain: str, label: str, controller: int, account=None, *, 
         await runtime._send_controller_notice(
             runtime.CLIENT, controller,
             f"🌐 Ouverture de la fenêtre {label} sur ton appareil…\n"
-            "Connecte-toi dans la fenêtre. Ne saisis jamais ton mot de passe dans Telegram.")
+            "Termine la connexion et les vérifications Instagram dans Chromium, puis ferme la fenêtre pour enregistrer la session. "
+            "Ne saisis jamais ton mot de passe dans Telegram.")
     finally:
         runtime.AUTH_TASK = None
     _require_access()

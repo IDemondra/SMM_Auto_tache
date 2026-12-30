@@ -14,7 +14,7 @@ from .. import comments
 from .actions import MissingActionButton, UnconfirmedClick, _instagram_story_username, _view_all_stories
 from .links import _FOLLOWED, _REQUESTED, URL_RE, _matches_domain, classify, parse_instruction, web_host
 from .login import _submit_login
-from .profiles import login_profile_for, profile_key
+from .profiles import InstagramSessionChallenge, instagram_session_issue, login_profile_for, profile_key
 
 _INSTAGRAM_UNAVAILABLE = re.compile(
     r"^(?:(?:Sorry,? )?(?:This )?(?:page|post|content|profile|reel) "
@@ -74,6 +74,10 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 missing = status in (404, 410) and target is not None
                 if status >= 400 and not missing:
                     raise RuntimeError(f"Page inaccessible (HTTP {status}).")
+                if prof and _matches_domain(prof.get("domain", ""), "instagram.com"):
+                    issue = instagram_session_issue(page.url)
+                    if issue:
+                        raise InstagramSessionChallenge(issue)
                 # Les actions SMM attendent déjà le bouton ou l’éditeur sur la nouvelle page.
                 wait_s = task.get("wait_seconds")
                 if wait_s is not None or not (keep and (task.get("instruction_steps") or comment_text)):
@@ -87,6 +91,10 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                             and (not keep or prof.get("username_selector"))):
                         require = bool(task.get("auth_requested") or task.get("instruction_steps"))
                         task["auth_done"] = await runtime._do_auth(page, prof, task["url"], require=require)
+                        if _matches_domain(prof.get("domain", ""), "instagram.com"):
+                            issue = instagram_session_issue(page.url)
+                            if issue:
+                                raise InstagramSessionChallenge(issue)
                         if login_profile_for(page.url, cfg, account=account) is not prof:
                             raise RuntimeError("Redirection vers un domaine inattendu après connexion.")
                     task["session_cookies"] = await runtime._session_cookie_names(page, prof)
@@ -157,6 +165,12 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         result = await runtime._run_step(page, step)
                         if result in _REQUESTED:
                             task["requested"] = True
+                if prof and _matches_domain(prof.get("domain", ""), "instagram.com"):
+                    issue = instagram_session_issue(page.url)
+                    if issue:
+                        raise InstagramSessionChallenge(issue)
+                    if keep:
+                        await browser.check_user(prof)
                 completed = True
             except (MissingActionButton, UnconfirmedClick, comments.CommentUnavailable,
                     comments.CommentUnconfirmed) as error:
@@ -211,6 +225,8 @@ def action_label(task: dict) -> str:
 def failure_reason(error: Exception) -> str:
     if isinstance(error, asyncio.TimeoutError) or type(error).__name__ == "TimeoutError":
         return "Délai dépassé. Le résultat de cette tâche est incertain."
+    if isinstance(error, InstagramSessionChallenge):
+        return str(error)[:400]
     if isinstance(error, RuntimeError) and str(error):
         return str(error)[:400]
     return f"Action interrompue ({type(error).__name__}). Le résultat est incertain."

@@ -90,6 +90,25 @@ class InstagramLookupError(Exception):
         self.retryable = retryable
 
 
+class InstagramSessionChallenge(InstagramLookupError):
+    """Instagram demande une action humaine avant de reprendre la session."""
+
+
+def instagram_session_issue(url: str) -> str:
+    """Motif si la page courante exige une reconnexion ou une vérification Instagram."""
+    host = web_host(url, secure=True)
+    if host and not _matches_domain(host, "instagram.com"):
+        return "Instagram a redirigé vers un autre site."
+    path = urlparse(url).path.rstrip("/").casefold()
+    if path.startswith("/accounts/login"):
+        return "Instagram demande une reconnexion."
+    if path.startswith(("/challenge", "/checkpoint")):
+        return "Instagram demande une vérification de sécurité."
+    if path.startswith("/accounts/confirm"):
+        return "Instagram demande de confirmer l’identité du compte."
+    return ""
+
+
 def _profile_cookies(path: Path, domain: str, *, strict: bool = False):
     """Filtrer le même export pour le statut local et l'import Chromium."""
     try:
@@ -260,17 +279,14 @@ async def instagram_username(prof: dict, *, cfg: dict, base: Path, strict: bool 
                 return unavailable("La page du profil ne s’est pas chargée en 15 secondes.")
             if not response:
                 return unavailable("La page du profil ne répond pas.")
-            if web_host(page.url, secure=True) not in ("instagram.com", "www.instagram.com"):
-                return unavailable("La page du profil a redirigé vers un autre site.")
+            issue = instagram_session_issue(page.url)
+            if issue:
+                raise InstagramSessionChallenge(issue)
             path = urlparse(page.url).path.rstrip("/")
-            if path.startswith("/accounts/login"):
-                return unavailable("Instagram demande une reconnexion.")
-            if path.startswith(("/challenge", "/checkpoint")):
-                return unavailable("Instagram demande une vérification.")
             if not response.ok:
                 return unavailable(f"Instagram a répondu avec le code HTTP {response.status}.")
             if path != "/accounts/edit":
-                return unavailable("Instagram a redirigé vers une autre page.")
+                raise InstagramSessionChallenge("Instagram a redirigé vers une autre page.")
             failure = "Lecture du pseudo interrompue dans le navigateur."
             try:
                 handle = await page.wait_for_function(_INSTAGRAM_VIEWER, polling=200, timeout=5000)

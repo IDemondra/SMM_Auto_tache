@@ -46,7 +46,9 @@ from .profiles import _save_config as _save_config
 from .profiles import _session_cookie_names as _session_cookie_names
 from .profiles import ensure_instagram_profile as ensure_instagram_profile
 from .profiles import find_login_profile as find_login_profile
+from .profiles import InstagramSessionChallenge as InstagramSessionChallenge
 from .profiles import instagram_username as instagram_username
+from .profiles import instagram_session_issue as instagram_session_issue
 from .profiles import login_profile_for as login_profile_for
 from .profiles import profile_account_id as profile_account_id
 from .profiles import profile_display as profile_display

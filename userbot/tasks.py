@@ -61,10 +61,32 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
             raise RuntimeError("Commentaire non confirmé. Vérifie la publication avant de continuer.")
     except Exception as error:
         reason = automation.failure_reason(error)
+        challenge = isinstance(error, automation.InstagramSessionChallenge)
+        profile = None
+        if challenge and account:
+            profile = automation.find_login_profile("instagram.com", runtime.CFG, account=account)
+        if profile is not None:
+            profile["session_verified"] = False
+            try:
+                automation._save_config(runtime.CFG, runtime.BASE)
+            except OSError as save_error:
+                runtime.log.warning("État de session non enregistré (%s)", type(save_error).__name__)
+            key = automation.profile_key(profile)
+            runtime.BLOCKED_ACCOUNTS[key] = str(error)
+            runtime.log.warning("Instagram @%s mis en pause. %s", profile.get("account") or key, reason)
+            if runtime.CONTROLLER_ID is not None:
+                await runtime._send_state_sync(runtime.CONTROLLER_ID)
         runtime.log.warning("Tâche SMM en échec (%s)", type(error).__name__)
         title = "Tâche ignorée" if runtime.RUN_ACTIVE else "Échec"
-        await notify(f"⚠️ [SMM] {title} · {automation.action_label(task)}\n{url}\n{reason}",
-                     photo=task.get("screenshot"))
+        message = f"⚠️ [SMM] {title} · {automation.action_label(task)}\n{url}\n{reason}"
+        if challenge and profile is not None:
+            account_label = profile.get("account") or "compte"
+            message += (
+                f"\n🔐 Instagram @{account_label} est mis en pause; "
+                "les autres profils continuent. "
+                "Arrête l’automatisation, reconnecte ce compte depuis 🔐 Authentification, puis relance pour le remettre dans la rotation."
+            )
+        await notify(message, photo=task.get("screenshot"))
         return "failed"
     shot = task.get("screenshot")
     if task.get("requested"):

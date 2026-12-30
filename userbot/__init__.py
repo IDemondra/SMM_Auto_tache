@@ -149,6 +149,7 @@ SELECTED_ACCOUNT = None  # profil choisi chez le distributeur pour les tâches s
 FLAGGED_ACCOUNTS: set[str] = set()  # comptes signalés (story/Pending VIP) à ignorer dans la boucle
 AUTO_FIX_SENT: set[tuple[str, int]] = set()
 FLAGGED_REPORTED: set[tuple[str, int]] = set()  # warnings déjà rapportés au bot (anti-doublon d'historique)
+BLOCKED_ACCOUNTS: dict[str, str] = {}  # sessions Instagram à vérifier avant de rejoindre une prochaine rotation
 VALIDATE_WORDS = ("done", "check", "complete", "completed", "verify", "submit", "finish",
                   "terminé", "valider", "fait")
 UPLOAD_WORDS = ("upload", "send", "screenshot", "capture", "envoyer", "upload screenshot",

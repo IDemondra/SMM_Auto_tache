@@ -116,6 +116,12 @@ async def _identify_profiles(domain: str, profiles: Iterable[tuple[int, dict]], 
         try:
             key = _account_label_key(await _profile_label(domain, prof))
         except Exception as error:
+            if isinstance(error, automation.InstagramSessionChallenge):
+                prof["session_verified"] = False
+                try:
+                    automation._save_config(runtime.CFG, runtime.BASE)
+                except OSError as save_error:
+                    runtime.log.warning("État de session non enregistré (%s)", type(save_error).__name__)
             if isinstance(error, InstagramLookupError):
                 if not error.retryable:
                     runtime.log.info("%s ignoré. %s", reference, error)
