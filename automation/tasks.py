@@ -14,7 +14,7 @@ from .. import comments
 from .actions import MissingActionButton, UnconfirmedClick, _instagram_story_username, _view_all_stories
 from .links import _FOLLOWED, _REQUESTED, URL_RE, _matches_domain, classify, parse_instruction, web_host
 from .login import _submit_login
-from .profiles import InstagramSessionChallenge, check_instagram_page, login_profile_for, profile_key
+from .profiles import InstagramSessionChallenge, check_instagram_page, login_profile_for, profile_key, screenshot_prefix
 
 _INSTAGRAM_UNAVAILABLE = re.compile(
     r"^(?:(?:Sorry,? )?(?:This )?(?:page|post|content|profile|reel) "
@@ -198,7 +198,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 if page is not None and action != "comment" and comment_text is None and capture:
                     try:
                         screenshots.mkdir(exist_ok=True)
-                        shot = screenshots / f"{int(time.time())}_{os.urandom(8).hex()}.jpg"
+                        prefix = screenshot_prefix(prof) if instagram else ""
+                        shot = screenshots / f"{prefix}{int(time.time())}_{os.urandom(8).hex()}.jpg"
                         await page.screenshot(path=str(shot), type="jpeg", quality=75, timeout=5000)
                         task["screenshot"] = str(shot)
                     except Exception as e:

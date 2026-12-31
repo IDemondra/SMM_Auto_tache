@@ -1,6 +1,7 @@
 """Profils, cookies et comptes des réseaux sociaux."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -39,10 +40,18 @@ def profile_key(prof: dict) -> str:
     return f"{domain}:{account}" if account and domain else domain
 
 
+def screenshot_prefix(prof: dict) -> str:
+    """Le dossier reste stable quand le pseudo provisoire est remplacé."""
+    identity = prof.get("user_data_dir") or profile_key(prof)
+    return "ig_" + hashlib.sha256(str(identity).encode()).hexdigest()[:32] + "_"
+
+
 def profile_display(prof: dict, label: str | None = None) -> str:
     """Nom affichable : « Instagram » ou « Instagram @alice » si compte nommé."""
     base = label or _domain_core(prof.get("domain", "")).title()
     handle = str(prof.get("label") or prof.get("account") or "").strip().lstrip("@")
+    if not handle and base == "Instagram" and prof.get("session_verified") is False:
+        return "Instagram (profil par défaut)"
     return f"{base} @{handle}" if handle else base
 
 
@@ -385,7 +394,12 @@ def ensure_instagram_profile(label: str | None = None, *, cfg: dict, base: Path,
     profs = runtime.profiles_for_domain("instagram.com", cfg)
     template = next((p for p in profs if p.get("user_data_dir")), profs[0] if profs else None)
     if template is None:
-        raise RuntimeError("Aucun profil Instagram modèle dans la configuration.")
+        # Après le dernier retrait, la configuration reste vide jusqu'au prochain ajout.
+        template = {
+            "domain": "instagram.com", "url": "https://www.instagram.com/accounts/login/",
+            "session_cookies": ["sessionid"], "username_selector": "input[name='username']",
+            "password_selector": "input[name='password']", "submit_selector": "button[type='submit']",
+        }
     if not wanted:
         taken = {profile_account_id(p) for p in profs}
         number = 2
@@ -398,7 +412,7 @@ def ensure_instagram_profile(label: str | None = None, *, cfg: dict, base: Path,
     while folder in existing_dirs:
         folder = f"{base_folder}-{suffix}"
         suffix += 1
-    prof = {k: v for k, v in template.items() if k not in ("label", "username", "distributor_label")}
+    prof = {k: v for k, v in template.items() if k not in ("label", "username", "distributor_label", "session_verified")}
     prof["account"] = wanted
     prof["user_data_dir"] = folder
     prof["cookies_file"] = f"{folder}_cookies.json"

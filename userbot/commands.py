@@ -9,12 +9,14 @@ from ..messages import (
     SMM_ACTIONS,
     SMM_AUTH_NETWORKS,
     SMM_AUTH_PREFIX,
+    SMM_REMOVE_PREFIX,
     SMM_TASK_TYPES,
     TASK_COUNT_HINT,
 )
 from .auth import _account_lines, _companion_state, start_auth
 from .delivery import _require_access
 from .relay import _shutdown_companion
+from .removal import removal_notice
 from .storage import db_action_counts
 
 
@@ -23,6 +25,20 @@ async def control(text: str, controller: int) -> None:
     if runtime.SHUTDOWN_TASK is not None:
         return
     text = (text or "").strip()
+    if text.startswith(SMM_REMOVE_PREFIX):
+        if controller != runtime.CONTROLLER_ID:
+            return
+        reference = text.removeprefix(SMM_REMOVE_PREFIX)
+        refs = runtime.CFG.get("_removal_ids", {})
+        key = next((k for k, ref in refs.items() if ref == reference), None)
+        row = next((r for r in _companion_state()[0] if r[0] == key), None)
+        if row:
+            reply = await removal_notice(key, row[1], cfg=runtime.CFG, base=runtime.BASE)
+        else:
+            reply = "Choix expiré. Rouvre 🔐 Authentification."
+        await runtime._send_state_sync(controller)
+        await runtime._send_controller_notice(runtime.CLIENT, controller, reply)
+        return
     if text.startswith(SMM_AUTH_PREFIX):
         raw_label = text[len(SMM_AUTH_PREFIX):].strip()
         open_existing = raw_label.startswith("open:")

@@ -119,12 +119,23 @@ En [veille profonde](https://developer.android.com/training/monitoring-device-st
 | `termux-x11: command not found` | Dans Termux, lance `pkg install x11-repo` puis `pkg install termux-x11-nightly`. |
 | Aucune icône Termux:X11 sur le téléphone | Installe l’APK Android de l’étape 1. |
 | Chromium ne s’affiche pas | Vérifie que `echo "$DISPLAY"` affiche `:1` dans le terminal qui lance SMM. Reprends les étapes 5 et 6, puis ouvre le profil depuis **🔐 Authentification**. |
-| Écran noir dans Termux:X11 | Ouvre les réglages de Termux:X11 puis reviens à l’écran principal pour rafraîchir l’affichage. Au prochain démarrage du serveur, utilise `-legacy-drawing` comme à l’étape 5. |
+| Écran noir avec « X server stalled » | Reviens dans **Termux** quelques secondes, puis rouvre **Termux:X11** sans relancer le serveur. Si le message revient, essaie le réglage ci-dessous. |
+| Écran noir sans ce message | Ouvre les réglages de Termux:X11 puis reviens à l’écran principal pour rafraîchir l’affichage. Au prochain démarrage du serveur, utilise `-legacy-drawing` comme à l’étape 5. |
 | Grande bande blanche à droite ou boutons hors écran | Dans Termux:X11, ouvre **⚙️ → Output → Display resolution mode**, choisis **Native**, puis rouvre le profil. Si le clavier recouvre le bas de la page, masque-le pour retrouver toute la hauteur. |
 | `No module named smm` | Reviens dans le dossier qui contient `requirements-termux.txt` et relance `python -m smm`. |
 | `RecursionError` dans `smm.py` avec une ancienne version | Mets à jour le lanceur. En attendant, si le dossier est `~/SMM_Auto_tache` et contient `__main__.py`, fais `cd ~` puis `python -m SMM_Auto_tache`. |
 
-Pour tester Chromium **sans fenêtre**, sans ouvrir de site ni utiliser tes comptes, exécute ce bloc depuis le dossier du compagnon. Le résultat attendu est `Chromium prêt`. Ce test est indépendant de l’affichage Termux:X11.
+**Si « X server stalled » revient**
+
+Termux:X11 ne reçoit plus de signal du serveur depuis plus de trois secondes. Android peut avoir suspendu Termux en arrière-plan. L’option `-legacy-drawing` agit uniquement sur le rendu graphique.
+
+1. Dans **Termux:X11**, ouvre **⚙️ → Other** et active [**Prevent background throttling of Termux while Termux:X11 is in foreground**](https://github.com/termux/termux-x11/pull/1246). Si tu utilises l’APK standard de l’étape 1 et que l’option manque, mets à jour l’application depuis la [page officielle](https://github.com/termux/termux-x11/releases/tag/nightly).
+2. Ce réglage demande l’autorisation Android d’exécuter des commandes dans Termux. Accorde-la uniquement à l’application officielle **Termux:X11** si tu acceptes cet accès.
+3. Reviens dans Chromium. Si le problème persiste, essaie de garder **Termux** et **Termux:X11** visibles en écran partagé. Si le blocage disparaît, la mise en veille de Termux est une cause probable.
+
+**Tester Chromium sans fenêtre**
+
+Pour tester Chromium sans ouvrir de site ni utiliser tes comptes, exécute ce bloc depuis le dossier du compagnon. Le résultat attendu est `Chromium prêt`. Ce test est indépendant de l’affichage Termux:X11.
 
 ```sh
 python - <<'PY'
@@ -173,6 +184,16 @@ La console indique pourquoi un profil est ignoré et donne son numéro dans l’
 Dans **🔐 Authentification**, les comptes connectés apparaissent un par ligne, comme dans **📊 Mon statut**. Touche le bouton d’un compte pour ouvrir son profil Chromium sur cet appareil. Reconnecte-toi si Instagram redirige vers une page de connexion ou de vérification, puis ferme Chromium pour enregistrer la session. Le statut Telegram sera actualisé après ce contrôle.
 
 Pour chaque compte supplémentaire, touche **➕ Ajouter un compte Instagram** dans **🔐 Authentification**. Le compagnon prépare un dossier de session distinct et ajoute le profil à `data/config.json` après la première connexion confirmée. Si la fenêtre se ferme ou expire avant la confirmation, aucun nouveau profil n’est enregistré. Laisse `SMM_ACCOUNT_USERNAME` vide pour utiliser plusieurs profils. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon.
+
+**Retirer un profil Instagram**
+
+1. Garde le compagnon en ligne, arrête les tâches et ferme la fenêtre Chromium de connexion.
+2. Dans **🔐 Authentification → 🗑 Retirer un compte Instagram**, choisis le pseudo. Vérifie l’appareil indiqué, puis touche **🗑 Confirmer le retrait** dans les deux minutes ou **Annuler**.
+3. Attends la réponse du compagnon et vérifie **📊 Mon statut**. Si le bouton manque malgré un profil enregistré, vérifie que le bot et le compagnon sont à jour.
+
+Le retrait efface l’entrée de `data/config.json`, le dossier Chromium du profil, ses cookies, ses restrictions, ses pauses individuelles et les preuves qui lui sont rattachées. Les autres profils, la session Telegram, les statistiques globales et les anciennes captures impossibles à attribuer restent en place. Ton compte Instagram et ses connexions sur d’autres appareils sont conservés. Si tu avais fixé ce pseudo dans `SMM_ACCOUNT_USERNAME`, mets ce réglage à jour avant la prochaine série.
+
+**Rotation des comptes**
 
 À chaque tour, le compagnon mélange les comptes disponibles et les essaie une fois chacun. Si SMM Kingdom annonce qu’un compte est en vérification 🟡 ou sans tâche, il passe au suivant.
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 
 from .. import automation
 from .. import userbot as runtime
@@ -136,7 +137,12 @@ async def _send_state_sync(controller: int, *, state=None) -> None:
         return
     try:
         rows, detail = state if state is not None else _companion_state()
-        payload = companion_state_payload(rows, detail, running=runtime.RUN_ACTIVE and not runtime.STOP_REQUESTED)
+        # Un ancien message ne peut pas supprimer le compte recréé avec le même pseudo.
+        previous = runtime.CFG.get("_removal_ids", {})
+        refs = {key: previous.get(key) or secrets.token_hex(12) for key, _, _ in rows}
+        runtime.CFG["_removal_ids"] = refs
+        payload = companion_state_payload(rows, detail, running=runtime.RUN_ACTIVE and not runtime.STOP_REQUESTED,
+                                          removal_ids=refs)
         await _send_companion_payload(runtime.CLIENT, controller, payload)
     except Exception as error:
         runtime.log.warning("Synchro d'état du compagnon impossible (%s)", type(error).__name__)
@@ -197,6 +203,12 @@ async def _run_auth(prof: dict, label: str, controller: int, created: bool = Fal
 async def start_auth(domain: str, label: str, controller: int, account=None, *, open_existing: bool = False) -> None:
     """Connexion manuelle sur CET appareil, déclenchée uniquement par le bot vérifié."""
     prof = automation.find_login_profile(domain, runtime.CFG, account=account)
+    if open_existing:
+        key = f"{domain}:{account.casefold()}" if account else domain
+        if not prof or automation.profile_key(prof) != key:
+            await runtime._send_controller_notice(
+                runtime.CLIENT, controller, "Profil retiré ou modifié. Rouvre 🔐 Authentification.")
+            return
     created = False
     if not prof and domain == "instagram.com" and account:
         try:
