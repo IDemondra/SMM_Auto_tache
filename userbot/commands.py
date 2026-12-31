@@ -10,6 +10,7 @@ from ..messages import (
     SMM_ACTIONS,
     SMM_AUTH_NETWORKS,
     SMM_AUTH_PREFIX,
+    SMM_FIX_PREFIX,
     SMM_LIMIT_PREFIX,
     SMM_REMOVE_PREFIX,
     SMM_TASK_TYPES,
@@ -27,6 +28,11 @@ async def control(text: str, controller: int) -> None:
     if runtime.SHUTDOWN_TASK is not None:
         return
     text = (text or "").strip()
+    if text.startswith(SMM_FIX_PREFIX):
+        if controller == runtime.CONTROLLER_ID:
+            reply = runtime.GUARD.confirm_fix(text.removeprefix(SMM_FIX_PREFIX))
+            await runtime._send_controller_notice(runtime.CLIENT, controller, reply)
+        return
     if text.startswith(SMM_LIMIT_PREFIX):
         if controller != runtime.CONTROLLER_ID:
             return

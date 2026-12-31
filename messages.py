@@ -33,6 +33,8 @@ TASK_COUNT_HINT = ("Envoie un nombre entier de 1 à 10000, par exemple 3.\n"
                    "Pour continuer sans limite, envoie 0. Touche ⏹ Stop pour arrêter.")
 SMM_AUTH_NETWORKS = {"instagram.com": "Instagram"}
 SMM_AUTH_PREFIX = "DemondraBot · 🔐 Connecter "
+SMM_FIX_COMMAND = re.compile(r"^/fix(?:_([a-z0-9_.-]{1,30})|id_([1-9][0-9]{0,18}))$", re.I | re.ASCII)
+SMM_FIX_PREFIX = "DemondraBot · ✅ Reprise Instagram · "
 SMM_LIMIT_PREFIX = "DemondraBot · 🔢 Tâches par compte · "
 SMM_REMOVE_PREFIX = "DemondraBot · 🗑 Retrait Instagram · "
 SMM_OFFLINE_PREFIX = "🔌 Arrêt du compagnon"
@@ -76,9 +78,7 @@ def distributor_account_status(text: str, account: str = "") -> str | None:
     return None
 
 
-def automation_summary(counts: dict[str, int], target: int, reason: str) -> str:
-    total = sum(counts.values())
-    progress = f"{total}/{target}" if target else str(total)
+def _action_details(counts: dict[str, int]) -> str:
     labels = {"comment": "commentaire", "like": "like", "follow": "follow"}
     details = []
     for action, label in labels.items():
@@ -86,8 +86,33 @@ def automation_summary(counts: dict[str, int], target: int, reason: str) -> str:
         details.append(f"{count} {label}{'s' if count > 1 else ''}")
     if stories := counts.get("story"):
         details.append(f"{stories} {'story' if stories == 1 else 'stories'}")
-    return (f"🏁 Automatisation terminée\nTotal des tâches effectuées · {progress}\n"
-            f"{', '.join(details)}\n{reason}")
+    return ", ".join(details)
+
+
+def automation_summary(counts: dict[str, int], target: int, reason: str,
+                       by_account: dict[str, dict[str, int]] | None = None) -> str:
+    total = sum(counts.values())
+    progress = f"{total}/{target}" if target else str(total)
+    header = f"🏁 Automatisation terminée\nTotal des tâches effectuées · {progress}"
+    if not by_account:
+        return f"{header}\n{_action_details(counts)}\n{reason}"
+    blocks = [header]
+    for name, actions in by_account.items():
+        label = f"@{name}" if name else "Compte non identifié"
+        blocks.append(f"{label} · {sum(actions.values())}\n    {_action_details(actions)}")
+    return "\n\n".join([*blocks, reason])
+
+
+def summary_parts(summary: str):
+    """Garder chaque pseudo avec ses compteurs et réserver la place du préfixe du compagnon."""
+    part = ""
+    for block in summary.split("\n\n"):
+        if part and len(part) + len(block) + 2 > 4000:
+            yield part
+            part = ""
+        part = f"{part}\n\n{block}" if part else block
+    if part:
+        yield part
 
 
 def account_status_lines(rows, *, telegram_connected: bool = True) -> list[str]:

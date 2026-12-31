@@ -22,7 +22,7 @@ import secrets as secrets
 import sqlite3 as sqlite3
 import sys as sys
 import time as time
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing as closing
 from dataclasses import dataclass as dataclass
 from datetime import datetime as datetime
@@ -124,7 +124,7 @@ DEFAULT_DISTRIBUTOR_USERNAME = "SmmKingdomTasksBot"
 # Un .env local peut encore les remplacer pour un poste de développement.
 DEFAULT_TELEGRAM_API_ID = '39843208'
 DEFAULT_TELEGRAM_API_HASH = '8f641771f940507a828d34a087d92a9d'
-PENDING_PROOF: dict = {}  # (distributeur, message, URL) -> (capture, expiration, automatisation)
+PENDING_PROOF: dict = {}  # (distributeur, message, URL) -> (capture, expiration, automatisation, pseudo)
 COMPLETE_PENDING: dict[tuple, _PendingConfirmation] = {}
 TASK_LOCK = asyncio.Lock()
 AUTH_TASK = None
@@ -137,6 +137,7 @@ AUTO_NAVIGATE = False
 RUN_TARGET = 0  # nombre de tâches demandé avec ▶ Commencer l'automatisation
 RUN_DONE = 0  # tâches prises en charge pendant la boucle en cours
 RUN_COUNTS: Counter[str] = Counter()
+RUN_BY_ACCOUNT: dict[str, Counter[str]] = defaultdict(Counter)
 RUN_ACTIVE = False
 STOP_REQUESTED = False
 AUTOMATION_TASK = None

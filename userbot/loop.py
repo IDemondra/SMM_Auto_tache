@@ -6,7 +6,7 @@ import random
 
 from .. import automation, comments
 from .. import userbot as runtime
-from ..messages import automation_summary, distributor_account_status
+from ..messages import automation_summary, distributor_account_status, summary_parts
 from .accounts import (
     _NO_AVAILABLE_ACCOUNT,
     AccountMenu,
@@ -125,6 +125,7 @@ async def _automation_loop(controller: int) -> None:
     """Boucle précise : RUN_TARGET tâches exactement, ou sans limite si RUN_TARGET vaut 0."""
     from telethon.errors import FloodWaitError
 
+    runtime.RUN_BY_ACCOUNT.clear()
     tried: set[str] = set()
     retry = []
     continuation = []
@@ -246,10 +247,11 @@ async def _automation_loop(controller: int) -> None:
             elif stopped or runtime.STOP_REQUESTED:
                 reason = "Arrêt demandé."
             runtime.log.info("Automatisation terminée : %s", reason)
-            final = automation_summary(runtime.RUN_COUNTS, runtime.RUN_TARGET, reason)
+            final = automation_summary(runtime.RUN_COUNTS, runtime.RUN_TARGET, reason, runtime.RUN_BY_ACCOUNT)
             if runtime.CLIENT is not None:
                 try:
-                    await runtime._send_controller_notice(runtime.CLIENT, controller, final)
+                    for part in summary_parts(final):
+                        await runtime._send_controller_notice(runtime.CLIENT, controller, part)
                 except Exception as error:
                     runtime.log.warning("Bilan d'automatisation non envoyé (%s)", type(error).__name__)
         # Libérer seulement après les await : sinon un « start » pendant le bilan

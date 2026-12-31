@@ -61,7 +61,7 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
                     f"🧪 [SMM dry-run] Tâche détectée (rien exécuté)\n{parse_reward(text)} {url}\n"
                     f"Action devinée : {action}")
         return
-    for key, (_, expires, _) in list(runtime.PENDING_PROOF.items()):
+    for key, (_, expires, _, _) in list(runtime.PENDING_PROOF.items()):
         if runtime.time.monotonic() >= expires:
             del runtime.PENDING_PROOF[key]
     for key, pending in list(runtime.COMPLETE_PENDING.items()):
@@ -102,7 +102,7 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
                     return "failed"
                 _mark_validated(key, "follow")
                 if pending.run is not None and pending.run is runtime.AUTOMATION_TASK:
-                    _count_executed_task("follow")
+                    _count_executed_task("follow", pending.username)
                 pending.confirmed = True
                 pending.cleanup()
                 await runtime.report_owner(f"✅ Abonnement confirmé auprès de SMM Kingdom.\n{key[2]}")

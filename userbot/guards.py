@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from .. import automation, comments
 from .. import userbot as runtime
-from ..messages import flagged_account
+from ..messages import SMM_FIX_COMMAND, flagged_account
 from .parsing import _flatten_buttons
 from .storage import _discard_follow
 
@@ -100,6 +100,25 @@ class DistributorGuard:
             except sqlite3.Error as error:
                 runtime.log.warning("Pause SMM non enregistrée (%s)", type(error).__name__)
 
+    def confirm_account(self, name: str, *, command: int = 0) -> bool:
+        hold = self.holds.get(name)
+        if not name or not hold or hold.resolved or (command and command <= hold.warning):
+            return False
+        # Les identifiants de message de DemondraBot et de SMM Kingdom sont indépendants.
+        command = command or hold.command
+        self._save(name, Hold(hold.warning, command, command or hold.warning))
+        return True
+
+    def confirm_fix(self, command: str) -> str:
+        match = SMM_FIX_COMMAND.fullmatch(command)
+        if not match:
+            return "Commande de reprise invalide."
+        name = match[1].casefold() if match[1] else next(
+            (key for key, hold in self.holds.items() if hold.warning == int(match[2])), "")
+        if self.confirm_account(name):
+            return f"✅ @{name} peut reprendre la rotation dès que le compte est disponible."
+        return "Aucun signalement en attente pour cette commande."
+
     def observe(self, msg, *, image_only=False) -> str | None:
         mid = getattr(msg, "id", 0)
         if not isinstance(mid, int) or mid <= 0 or getattr(msg, "fwd_from", None):
@@ -108,10 +127,7 @@ class DistributorGuard:
         if getattr(msg, "out", False):
             match = _COMMAND.fullmatch(text)
             if match:
-                name = match[1].casefold()
-                hold = self.holds.get(name)
-                if hold and not hold.resolved and mid > max(hold.warning, hold.command):
-                    self._save(name, Hold(hold.warning, mid))
+                self.confirm_account(match[1].casefold(), command=mid)
             return None
 
         reply = getattr(msg, "reply_to_msg_id", None)
@@ -161,7 +177,7 @@ def _remember_flagged(messages, *, image_only=False) -> dict[str, tuple[int, str
 
 
 async def _process_flagged(messages, *, image_only=False) -> None:
-    for name, (_, text) in _remember_flagged(messages, image_only=image_only).items():
+    for name, (warning, text) in _remember_flagged(messages, image_only=image_only).items():
         if name:
             tasks = []
             if "new post" in text.casefold():
@@ -169,9 +185,11 @@ async def _process_flagged(messages, *, image_only=False) -> None:
             if "new story" in text.casefold():
                 tasks.append("publie la story demandée")
             instructions = " et ".join(tasks) or "effectue la correction demandée"
-            notice = (f"⚠️ [SMM] Intervention manuelle requise.\nSur @{name}, {instructions}. "
-                      f"Puis envoie /fix_{name} toi-même dans SMM Kingdom. "
-                      "Ce compte restera en pause jusqu’à confirmation de SMM Kingdom.")
+            # Telegram tronque les commandes avec un point ou plus de 32 caractères.
+            command = f"/fix_{name}" if re.fullmatch(r"[a-z0-9_]{1,28}", name) else f"/fixid_{warning}"
+            notice = (f"⚠️ [SMM] Intervention manuelle requise.\nSur @{name}, {instructions}.\n\n"
+                      f"Une fois le problème réglé, touche {command} ici pour remettre ce compte en rotation.\n"
+                      "Si tu envoies la commande demandée dans SMM Kingdom, la reprise est automatique.")
         else:
             notice = ("⏸ [SMM] Vérification possible dans SMM Kingdom. Ouvre la conversation Telegram "
                       "et résous manuellement le CAPTCHA. Les tâches sont en pause jusqu’à confirmation "

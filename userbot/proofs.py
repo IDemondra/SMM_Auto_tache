@@ -80,6 +80,7 @@ class _PendingConfirmation:
     shot: str
     expires: float
     run: asyncio.Task | None
+    username: str
     upload_id: int | None = None
     sent: bool = False
     confirmed: bool = False
@@ -111,7 +112,7 @@ async def _send_proof(msg, *, key=None) -> bool | str:
             return False
         key = keys[0]
     proof = runtime.PENDING_PROOF.pop(key)  # une seule prise en charge, même si deux demandes arrivent
-    shot, _, run = proof
+    shot, _, run, username = proof
     try:
         if not shot or (Path(shot).is_absolute() and not Path(shot).is_file()):
             if direct:  # on_message détient déjà TASK_LOCK
@@ -125,7 +126,7 @@ async def _send_proof(msg, *, key=None) -> bool | str:
             await _send_task_action(msg.click, index)
         _require_access()
         _close_pending_follow(key[1])  # après un envoi incertain, ne pas renvoyer au redémarrage
-        pending = _PendingConfirmation(shot, runtime.time.monotonic() + 120, run)
+        pending = _PendingConfirmation(shot, runtime.time.monotonic() + 120, run, username)
         runtime.COMPLETE_PENDING[key] = pending
         uploaded = await _send_task_action(runtime.CLIENT.send_file, runtime.DISTRIBUTOR_ID, shot)
         pending.upload_id = getattr(uploaded, "id", None)

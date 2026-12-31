@@ -97,12 +97,14 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
     if not single:
         await runtime.report_owner(f"ℹ️ [SMM] Plusieurs liens : validation manuelle nécessaire.\n{url}", photo=shot)
         return "failed"
+    # La confirmation d’un Follow peut arriver après un changement de compte.
+    username = getattr(runtime.RUN_BROWSER, "_users", {}).get(account) or (account or "").partition(":")[2]
     if follow:
         if not shot and (verify_follow or not runtime.RUN_ACTIVE or not runtime.RUN_BROWSER or not account):
             await runtime.report_owner(f"⚠️ [SMM] Capture manquante : abonnement non validé.\n{url}")
             return "failed"
         key = (runtime.DISTRIBUTOR_ID, msg.id, url)
-        runtime.PENDING_PROOF[key] = (shot, runtime.time.monotonic() + 600, runtime.AUTOMATION_TASK)
+        runtime.PENDING_PROOF[key] = (shot, runtime.time.monotonic() + 600, runtime.AUTOMATION_TASK, username)
         if runtime._FOLLOW_ACTION_RE.search(comments.message_text(msg)):
             sent = await _send_proof(msg, key=key)
             return "proof" if sent is True else "skip" if sent == "skip" else "failed"
@@ -128,16 +130,17 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         return "failed"
     # Le commentaire peut avoir son clavier dans un second message.
     _mark_validated((runtime.DISTRIBUTOR_ID, task_id if task_id is not None else msg.id, url), action)
-    _count_executed_task(action)
+    _count_executed_task(action, username)
     if action != "comment":
         await runtime.report_owner(f"✅ [SMM] {action} effectué\n{url}\nValidation envoyée au distributeur.", photo=shot)
     return "next"
 
 
-def _count_executed_task(action: str) -> None:
+def _count_executed_task(action: str, username: str = "") -> None:
     """Comptabilise une tâche de la boucle ; l'objectif atteint arrête la série."""
     if not runtime.RUN_ACTIVE:
         return
+    runtime.RUN_BY_ACCOUNT[username][action] += 1
     runtime.RUN_COUNTS[action] += 1
     runtime.RUN_DONE = sum(runtime.RUN_COUNTS.values())
     if runtime.RUN_TARGET and runtime.RUN_DONE >= runtime.RUN_TARGET:
