@@ -1,17 +1,5 @@
 {
   "mobile": null,
   "logins": [
-    {
-      "domain": "instagram.com",
-      "url": "https://www.instagram.com/accounts/login/",
-      "user_data_dir": "sessions/instagram",
-      "cookies_file": "sessions/instagram_cookies.json",
-      "env_user": "IG_USERNAME",
-      "env_pass": "IG_PASSWORD",
-      "username_selector": "input[name='username']",
-      "password_selector": "input[name='password']",
-      "submit_selector": "button[type='submit']",
-      "session_cookies": ["sessionid"]
-    }
-  ]
+   ]
 }
