@@ -35,6 +35,7 @@ def load_config(base: Path, *, fallback: Path | None = None) -> dict:
         "mobile": None,  # None = auto (Termux détecté), true/false force la vue
         "screenshot_on_success": True,
         "inter_task_delay_max_seconds": 0,
+        "instagram_tasks_per_account": 0,
         "headless": True,
         "browser_executable_path": "",
         "generic_click_texts": [],
@@ -52,4 +53,7 @@ def load_config(base: Path, *, fallback: Path | None = None) -> dict:
         path = fallback
     if path.exists():
         cfg.update(json.loads(path.read_text(encoding="utf-8")))
+    limit = cfg["instagram_tasks_per_account"]
+    if type(limit) is not int or limit < 0:
+        raise ValueError("instagram_tasks_per_account doit être un entier positif ou nul.")
     return cfg

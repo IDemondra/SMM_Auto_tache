@@ -197,6 +197,12 @@ Le retrait efface l’entrée de `data/config.json`, le dossier Chromium du prof
 
 À chaque tour, le compagnon mélange les comptes disponibles et les essaie une fois chacun. Si SMM Kingdom annonce qu’un compte est en vérification 🟡 ou sans tâche, il passe au suivant.
 
+Dans `data/config.json`, ajoute `"instagram_tasks_per_account": 2` à la racine pour limiter chaque compte à deux tâches validées par tour. La valeur par défaut `0` conserve le fonctionnement sans plafond. Utilise un entier positif ou nul et relance le programme après modification. Les tâches ignorées ne comptent pas. L’objectif global de la série reste prioritaire.
+
+Si le plafond est atteint et que SMM Kingdom propose une autre tâche, le compagnon revient au menu avec **🔙Back** sans accepter ni ignorer la tâche. Il reprend ensuite par **📝Tasks📝 → Instagram** pour sélectionner le prochain compte.
+
+Le délai avant l’action inclut le chargement de la page. Le compagnon tire au hasard une durée de **2 à 4 s** pour un Like, **3 à 5 s** pour un Follow et **5 à 10 s** pour un commentaire ou une Story. Si la page met déjà 3 s à charger pour un Like prévu à 3 s, le compagnon agit dès que les vérifications sont terminées. Il n’ajoute aucune pause entre deux tâches ou deux comptes par défaut.
+
 Une fois le tour terminé, le compagnon attend entre **20 et 60 secondes** avant de mélanger à nouveau les comptes. Avec un seul compte, il attend aussi entre deux passages et reprend directement ce compte. **Stop** interrompt la pause. La progression est conservée et la recherche se termine dès que l’objectif est atteint.
 
 **Interventions manuelles**
@@ -221,7 +227,7 @@ Si la capture échoue ou disparaît avant l’envoi, le compagnon vérifie à no
 
 Si une image masque la dernière tâche, le compagnon consulte les messages précédents pour retrouver le profil demandé et le compte choisi. Il ne lit pas le texte des images. Une image seule déclenche une nouvelle lecture. Si aucun compte connecté ne correspond au rappel, le compagnon ignore la tâche sans envoyer de capture.
 
-Une tâche entre dans le bilan quand sa validation a été envoyée. Le compagnon attend la prochaine tâche du distributeur et l’enchaîne sans délai aléatoire par défaut. Le reçu de crédit ne déclenche aucune tâche.
+Une tâche entre dans le bilan quand sa validation a été envoyée. Le compagnon attend la prochaine tâche du distributeur. Le reçu de crédit ne déclenche aucune tâche.
 
 Pour les commentaires, le compagnon reprend le texte fourni par SMM Kingdom. Il vérifie que le commentaire est visible après rechargement avant de le valider auprès du distributeur et garde une trace de la tentative par publication et profil. Les commentaires ne génèrent ni capture d’écran ni message individuel de réussite. Si le texte est ambigu ou que la publication reste incertaine après le clic, le compagnon passe à la tâche suivante.
 

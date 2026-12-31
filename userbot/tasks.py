@@ -16,6 +16,8 @@ from .storage import _mark_validated
 def _check_access() -> None:
     _require_access()
     check_task_allowed()
+    if runtime.STOP_REQUESTED:
+        raise RuntimeError("Arrêt demandé avant l’action Instagram.")
 
 
 async def execute_task(task: dict) -> None:

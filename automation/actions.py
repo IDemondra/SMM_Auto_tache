@@ -1,13 +1,31 @@
 """Interactions avec les pages et vérification des actions."""
 from __future__ import annotations
 
+import asyncio
 import os
+import random
 import re
 import time
 from urllib.parse import urlparse
 
 from .. import automation as runtime
 from .links import _matches_domain, web_host
+from .profiles import check_instagram_page
+
+_INSTAGRAM_DELAYS = {"like": (2, 4), "follow": (3, 5), "comment": (5, 10), "story": (5, 10)}
+
+
+def _instagram_action_time(action: str) -> float | None:
+    """Fixer l'instant minimal de l'action juste avant la navigation."""
+    bounds = _INSTAGRAM_DELAYS.get(action)
+    return time.monotonic() + random.uniform(*bounds) if bounds else None
+
+
+async def _wait_for_action(action_at: float, check_access) -> None:
+    while (remaining := action_at - time.monotonic()) > 0:
+        if check_access:
+            check_access()
+        await asyncio.sleep(min(remaining, 0.5) if check_access else remaining)
 
 
 async def _profile_button(page, labels: list, username: str) -> tuple:
@@ -214,17 +232,28 @@ def _instagram_story_username(url: str) -> str | None:
     return match.group(1).lower() if match else None
 
 
-async def _view_all_stories(page, cfg: dict) -> None:
+async def _view_all_stories(page, cfg: dict, *, action_at: float | None = None, check_access=None) -> None:
     """Avance dans les stories (flèche droite) jusqu'à la fermeture du viewer."""
     deadline = time.monotonic() + float(cfg.get("story_view_timeout_seconds", 120))
     viewer = page.locator('[role="dialog"]')
     appeared = False
     while time.monotonic() < deadline:
+        if check_access:
+            check_access()
         visible = await viewer.count() > 0 and await viewer.first.is_visible()
         if visible:
             appeared = True
+            if action_at is not None:
+                # La lecture automatique peut fermer le lecteur pendant l'attente.
+                remaining = action_at - time.monotonic()
+                if remaining > 0:
+                    await asyncio.sleep(min(remaining, 0.5))
+                    continue
+                await check_instagram_page(page)
             await page.keyboard.press("ArrowRight")
+            if action_at is not None:
+                action_at = _instagram_action_time("story")
         elif appeared:
             return
-        await page.wait_for_timeout(1000)
+        await asyncio.sleep(0.5 if action_at is not None else 1)
     raise UnconfirmedClick("Stories non confirmées : le viewer ne s'est pas terminé.")

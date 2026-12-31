@@ -11,7 +11,14 @@ from urllib.parse import urlparse
 
 from .. import automation as runtime
 from .. import comments
-from .actions import MissingActionButton, UnconfirmedClick, _instagram_story_username, _view_all_stories
+from .actions import (
+    MissingActionButton,
+    UnconfirmedClick,
+    _instagram_action_time,
+    _instagram_story_username,
+    _view_all_stories,
+    _wait_for_action,
+)
 from .links import _FOLLOWED, _REQUESTED, URL_RE, _matches_domain, classify, parse_instruction, web_host
 from .login import _submit_login
 from .profiles import InstagramSessionChallenge, check_instagram_page, login_profile_for, profile_key, screenshot_prefix
@@ -73,6 +80,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     await page.goto(login["url"], wait_until="domcontentloaded", timeout=60000)
                     await _submit_login(page, login, user, password)
                     await page.wait_for_timeout(2000)
+                action_at = _instagram_action_time(action) if instagram and not verify_follow else None
                 response = await page.goto(task["url"], wait_until="domcontentloaded", timeout=60000)
                 status = response.status if response else 0
                 missing = status in (404, 410) and target is not None
@@ -80,9 +88,10 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     await check_instagram_page(page)
                 if status >= 400 and not missing:
                     raise RuntimeError(f"Page inaccessible (HTTP {status}).")
-                # Les actions SMM attendent déjà le bouton ou l’éditeur sur la nouvelle page.
+                check_access = task.get("check_access")
                 wait_s = task.get("wait_seconds")
-                if wait_s is not None or not (keep and (task.get("instruction_steps") or comment_text)):
+                use_visit_wait = action_at is None and not (keep and (task.get("instruction_steps") or comment_text))
+                if wait_s is not None or use_visit_wait:
                     await page.wait_for_timeout(
                         int(wait_s if wait_s is not None else cfg.get("visit_wait_seconds", 2)) * 1000
                     )
@@ -97,6 +106,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                             await check_instagram_page(page)
                         if login_profile_for(page.url, cfg, account=account) is not prof:
                             raise RuntimeError("Redirection vers un domaine inattendu après connexion.")
+                    if action_at is not None and action != "story" and not missing:
+                        await _wait_for_action(action_at, check_access)
                     task["session_cookies"] = await runtime._session_cookie_names(page, prof)
                 needs_session = keep or verify_follow or task.get("auth_requested") or comment_text is not None
                 if needs_session and not task.get("session_cookies"):
@@ -130,7 +141,6 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         raise RuntimeError("Redirection Instagram : vérifie la connexion et le lien de la tâche.")
                 if instagram:
                     await check_instagram_page(page)
-                check_access = task.get("check_access")
                 if check_access:
                     check_access()
                 if not visit_only:
@@ -151,7 +161,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 elif (not visit_only and _instagram_story_username(task["url"])
                         and not task.get("instruction_steps")
                         and not (task.get("scenario") or {}).get("steps")):
-                    await _view_all_stories(page, cfg)
+                    await _view_all_stories(page, cfg, action_at=action_at, check_access=check_access)
                 elif not visit_only:
                     for txt in cfg.get("generic_click_texts", []):
                         if instagram:

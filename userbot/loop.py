@@ -60,7 +60,20 @@ async def _next_replies(entity, message_id: int, before_proof: int | None) -> li
         return []
 
 
-async def _run_steps(steps, entity) -> list:
+async def _back_at_limit(entity) -> None:
+    """Quitter la tâche proposée sans la réserver ni envoyer Skip."""
+    from telethon.errors import FloodWaitError, RPCError
+
+    try:
+        await runtime.send_and_wait(runtime.CLIENT, entity, "🔙Back", 20, 1)
+    except FloodWaitError as error:
+        _note_flood_wait(error.seconds)
+        await runtime._wait_while_running(max(1, error.seconds))
+    except (OSError, asyncio.TimeoutError, RPCError, RuntimeError, ValueError) as error:
+        runtime.log.warning("Retour au menu après la limite non confirmé (%s).", type(error).__name__)
+
+
+async def _run_steps(steps, entity, account_target: int) -> list:
     """Conserver le compte pour les réponses directes, sinon reprendre au menu."""
     for step in steps or ():
         if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
@@ -77,10 +90,16 @@ async def _run_steps(steps, entity) -> list:
             _discard_follow(step.id)
             continue
         replies = await _next_replies(entity, step.id, before if result == "proof" else None)
+        if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
+            return []
         if (runtime.GUARD.paused or step.id <= runtime.GUARD.resume_after
                 or account_blocked(runtime.SELECTED_ACCOUNT)):
             return []
-        if result == "proof" and runtime.RUN_DONE == before and runtime.RUN_ACTIVE and not runtime.STOP_REQUESTED:
+        if 0 < account_target <= runtime.RUN_DONE:
+            if replies:
+                await _back_at_limit(entity)
+            return []
+        if result == "proof" and runtime.RUN_DONE == before:
             runtime.log.warning("Abonnement non confirmé. Tâche ignorée.")
             if not replies and await _skip_task(step, "follow") == "skip":
                 return await _next_replies(entity, step.id, None)
@@ -117,6 +136,8 @@ async def _automation_loop(controller: int) -> None:
         if runtime.CLIENT is None or entity is None:
             return
         domain = _network_domain()
+        limit = runtime.CFG.get("instagram_tasks_per_account", 0) if domain == "instagram.com" else 0
+        account_target = 0
         async with runtime.TASK_LOCK:
             profiles = await runtime._rotation_profiles(domain, retry=retry)
         runtime.RUN_BROWSER = automation.TaskBrowser(profiles)
@@ -179,6 +200,8 @@ async def _automation_loop(controller: int) -> None:
             if chosen:
                 last_account, last_candidates = chosen, candidates
                 tried.add(_account_label_key(chosen))
+                # Un passage par compte et par tour, y compris les tâches reçues sans repasser par le menu.
+                account_target = runtime.RUN_DONE + limit if limit else 0
                 unavailable = next((status for msg in steps
                                     if (status := distributor_account_status(comments.message_text(msg), chosen))), None)
                 if unavailable:
@@ -187,7 +210,7 @@ async def _automation_loop(controller: int) -> None:
                     if unavailable == "flagged":
                         await _process_flagged(steps)
                     steps = []
-            continuation = await _run_steps(steps, entity)
+            continuation = await _run_steps(steps, entity, account_target)
             if not chosen and steps and not continuation:
                 chosen = last_account
             if runtime.GUARD.paused or account_blocked(runtime.SELECTED_ACCOUNT):
