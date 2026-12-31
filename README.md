@@ -209,13 +209,16 @@ Une fois le tour terminé, le compagnon attend entre **20 et 60 secondes** avant
 
 **Interventions manuelles**
 
-- Quand SMM Kingdom signale un profil, le compagnon t’indique les actions à faire. Effectue-les puis envoie toi-même `/fix_pseudo` dans SMM Kingdom en reprenant le pseudo de l’alerte. Les autres comptes restent disponibles. Seule une réponse positive de SMM Kingdom liée à la commande ou au compte le remet dans la rotation.
+- Une fois le problème réglé, touche `/fix_pseudo` dans l’alerte privée de DemondraBot. Pour certains pseudos, le raccourci prend la forme `/fixid_123`. Ce clic remet uniquement le profil concerné dans la rotation et n’envoie rien à SMM Kingdom.
+- Si tu envoies toi-même `/fix_pseudo` dans SMM Kingdom après le signalement, le compagnon réintègre aussi ce profil dès qu’il détecte la commande. Un nouveau signalement le remet en pause.
 - Un CAPTCHA détecté ou une image isolée reçue en réponse au menu met les échanges automatiques avec SMM Kingdom en pause. Ouvre sa conversation dans Telegram et résous la vérification. La série reprend après confirmation reconnue. **Stop** reste disponible.
 - Si Instagram affiche une demande de vérification ou une restriction reconnue, seul ce profil est suspendu. Arrête la série, reconnecte ce compte dans **🔐 Authentification**, puis relance la série.
 
 Les pauses SMM Kingdom restent enregistrées après redémarrage. Si la réponse de SMM Kingdom est ambiguë ou absente, la pause reste active. La table `instagram_restrictions` de `data/smm_tasks.db` conserve le profil, le motif et la date UTC de chaque suspension Instagram.
 
 Ouvre **🤖 Automatisation SMM → Commencer l’automatisation**. Indique un nombre de 1 à 10 000 ou `0` pour une série sans limite. Choisis ensuite Follow, Like, Follow + Like, Commentaires, Stories ou **Tout**. Pendant la série, **⏹ Stop** remplace **🤖 Automatisation SMM**. La tâche en cours peut se terminer avant le bilan.
+
+Le bilan affiche le total de la série, puis le nombre de tâches validées par pseudo sur l’ensemble des tours. Chaque compte a son détail de commentaires, likes et follows. Les stories apparaissent si le compte en a validé.
 
 Si une tâche échoue, le compagnon clique sur **Skip** quand il peut identifier un seul bouton. Si le bouton manque, si le clic échoue ou si SMM Kingdom ne répond plus, le compagnon passe aux autres tâches ou revient au menu. Il respecte les délais imposés par Telegram. Une tâche ignorée ne compte pas dans l’objectif.
 
