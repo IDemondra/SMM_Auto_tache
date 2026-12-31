@@ -53,7 +53,7 @@ def db_action_counts() -> dict[str, int]:
                 "SELECT COUNT(*) FROM seen WHERE action=? AND key GLOB ? AND key NOT GLOB '*:skip'",
                 (action, prefix),
             ).fetchone()[0]
-            for action in SMM_TASK_TYPES["all"]
+            for action in SMM_TASK_TYPES
         }
 
 

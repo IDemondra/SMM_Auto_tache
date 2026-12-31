@@ -74,7 +74,7 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
         return ([], [], []), "", []
     if account_blocked(runtime.SELECTED_ACCOUNT):
         runtime.SELECTED_ACCOUNT = None
-    if runtime.RUN_ACTIVE and domain == "instagram.com" and "follow" in runtime.TASK_TYPES:
+    if runtime.RUN_ACTIVE and domain == "instagram.com":
         pending = _resume_follow(recent, profiles)
         if pending:
             msg, label = pending

@@ -29,8 +29,7 @@ async def execute_task(task: dict) -> None:
 
 def _comment_allowed() -> bool:
     _require_access()
-    return (runtime.RUN_ACTIVE and "comment" in runtime.TASK_TYPES
-            and not (runtime.DRY_RUN or runtime.STOP_REQUESTED or runtime.GUARD.paused)
+    return (runtime.RUN_ACTIVE and not (runtime.DRY_RUN or runtime.STOP_REQUESTED or runtime.GUARD.paused)
             and not account_blocked(runtime.SELECTED_ACCOUNT))
 
 
@@ -53,7 +52,7 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         raise RuntimeError("Exécution bloquée en lecture seule.")
     if runtime.GUARD.paused or account_blocked(account):
         return "failed"
-    if action not in SMM_TASK_TYPES["all"]:
+    if action not in SMM_TASK_TYPES:
         return "skip"  # aucune tâche « visite » : seuls Like, Follow, Commentaire et Story existent
     follow = action == "follow"
     notify = _comment_report if action == "comment" else runtime.report_owner

@@ -56,7 +56,7 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
     if runtime.DRY_RUN:
         for url in urls:
             action = guess_action(text, url)
-            if action in SMM_TASK_TYPES["all"] and db_new_task(msg.id, url, action):
+            if action in SMM_TASK_TYPES and db_new_task(msg.id, url, action):
                 await runtime.report_owner(
                     f"🧪 [SMM dry-run] Tâche détectée (rien exécuté)\n{parse_reward(text)} {url}\n"
                     f"Action devinée : {action}")
@@ -141,7 +141,7 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
                 action = guess_action(text, url)
                 if action == "comment" and not runtime.RUN_ACTIVE:
                     return
-                if action not in runtime.TASK_TYPES or (runtime.RUN_ACTIVE and len(urls) != 1):
+                if action not in SMM_TASK_TYPES or (runtime.RUN_ACTIVE and len(urls) != 1):
                     if not db_new_skip(msg.id, url, action):
                         return
                     if len(urls) != 1:

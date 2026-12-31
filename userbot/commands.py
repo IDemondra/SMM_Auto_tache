@@ -13,7 +13,6 @@ from ..messages import (
     SMM_FIX_PREFIX,
     SMM_LIMIT_PREFIX,
     SMM_REMOVE_PREFIX,
-    SMM_TASK_TYPES,
     TASK_COUNT_HINT,
 )
 from .auth import _account_lines, _companion_state, start_auth
@@ -84,12 +83,10 @@ async def control(text: str, controller: int) -> None:
     start = "DemondraBot · " + SMM_ACTIONS["start"]
     if text == start or text.startswith(start + " : "):
         raw = text.removeprefix(start).removeprefix(" : ").strip()
-        match = re.fullmatch(rf"(?:({'|'.join(SMM_TASK_TYPES)}):)?([0-9]{{1,5}})", raw)
-        if not match or not 0 <= int(match.group(2)) <= 10000:
+        raw = raw.removeprefix("all:")
+        if not re.fullmatch(r"[0-9]{1,5}", raw) or (count := int(raw)) > 10000:
             await runtime._send_controller_notice(runtime.CLIENT, controller, TASK_COUNT_HINT)
             return
-        task_types = match.group(1) or "both"  # ancien format sans type = les deux
-        count = int(match.group(2))
         if runtime.DRY_RUN:
             await runtime._send_controller_notice(
                 runtime.CLIENT, controller,
@@ -106,7 +103,6 @@ async def control(text: str, controller: int) -> None:
         elif runtime.TASK_LOCK.locked():
             reply = "⏳ Une tâche est en cours. Relance ▶ Commencer l'automatisation dès qu'elle est terminée."
         else:
-            runtime.TASK_TYPES = SMM_TASK_TYPES[task_types]
             runtime.RUN_TARGET, runtime.RUN_DONE = count, 0
             runtime.RUN_COUNTS.clear()
             runtime.SELECTED_ACCOUNT = None

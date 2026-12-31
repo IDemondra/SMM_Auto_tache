@@ -10,8 +10,7 @@ from ..automation.chromium import _manual_page
 from ..config.paths import profile_path
 from ..messages import (
     SMM_AUTH_NETWORKS,
-    SMM_TASK_TYPES,
-    TASK_TYPE_LABELS,
+    SMM_TASKS_LABEL,
     account_status_lines,
     companion_state_payload,
 )
@@ -114,8 +113,8 @@ def _companion_state(connected=None):
     rows = _account_rows(connected)
     mode = "Lecture seule" if runtime.DRY_RUN else "Exécution réelle"
     lines = [f"Écoute active · {mode}"]
-    if (runtime.RUN_ACTIVE or runtime.TASK_TYPES != SMM_TASK_TYPES["both"]) and (label := TASK_TYPE_LABELS.get(runtime.TASK_TYPES)):
-        lines.append(f"Tâches : {label}")
+    if runtime.RUN_ACTIVE:
+        lines.append(SMM_TASKS_LABEL)
     if runtime.RUN_TARGET:
         etat = "en cours" if runtime.RUN_ACTIVE else "terminée" if runtime.RUN_DONE >= runtime.RUN_TARGET else "arrêtée"
         lines.append(f"Automatisation : {etat} · {runtime.RUN_DONE}/{runtime.RUN_TARGET}")

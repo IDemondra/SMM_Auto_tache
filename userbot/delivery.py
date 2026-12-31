@@ -62,7 +62,7 @@ async def _skip_task(msg, action: str, alternate=None) -> runtime.TaskResult | N
             msg = alternate
             index = _button_index(msg, runtime.SKIP_WORDS)
         if index is None:
-            if runtime.RUN_ACTIVE and action == "follow" and action in runtime.TASK_TYPES:
+            if runtime.RUN_ACTIVE and action == "follow":
                 await runtime.report_owner("⚠️ Abonnement non confirmé. Impossible de choisir le bouton Skip. Cette tâche ne compte pas.")
                 return "failed"
             runtime.log.info("Tâche %s ignorée : aucun bouton Skip unique, reprise au menu.", action)

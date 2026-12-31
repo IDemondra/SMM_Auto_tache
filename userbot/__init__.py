@@ -47,9 +47,7 @@ from ..messages import SMM_AUTH_PREFIX as SMM_AUTH_PREFIX
 from ..messages import SMM_OFFLINE_PREFIX as SMM_OFFLINE_PREFIX
 from ..messages import SMM_REPORT_PREFIX as SMM_REPORT_PREFIX
 from ..messages import SMM_REVOKED as SMM_REVOKED
-from ..messages import SMM_TASK_TYPES
 from ..messages import TASK_COUNT_HINT as TASK_COUNT_HINT
-from ..messages import TASK_TYPE_LABELS as TASK_TYPE_LABELS
 from ..messages import account_status_lines as account_status_lines
 from ..messages import automation_summary as automation_summary
 from ..messages import companion_state_payload as companion_state_payload
@@ -132,7 +130,6 @@ LAST_FINISHED = None
 LAST_TASK = None
 NETWORK = "instagram"
 DRY_RUN = False
-TASK_TYPES = SMM_TASK_TYPES["both"]
 AUTO_NAVIGATE = False
 RUN_TARGET = 0  # nombre de tâches demandé avec ▶ Commencer l'automatisation
 RUN_DONE = 0  # tâches prises en charge pendant la boucle en cours

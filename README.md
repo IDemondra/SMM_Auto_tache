@@ -216,7 +216,7 @@ Une fois le tour terminé, le compagnon attend entre **20 et 60 secondes** avant
 
 Les pauses SMM Kingdom restent enregistrées après redémarrage. Si la réponse de SMM Kingdom est ambiguë ou absente, la pause reste active. La table `instagram_restrictions` de `data/smm_tasks.db` conserve le profil, le motif et la date UTC de chaque suspension Instagram.
 
-Ouvre **🤖 Automatisation SMM → Commencer l’automatisation**. Indique un nombre de 1 à 10 000 ou `0` pour une série sans limite. Choisis ensuite Follow, Like, Follow + Like, Commentaires, Stories ou **Tout**. Pendant la série, **⏹ Stop** remplace **🤖 Automatisation SMM**. La tâche en cours peut se terminer avant le bilan.
+Ouvre **🤖 Automatisation SMM → Commencer l’automatisation**. Indique un nombre de 1 à 10 000 ou `0` pour une série sans limite. Dès que tu envoies ce nombre, la série démarre en mode **Tout** et prend en charge les likes, les follows, les commentaires et les stories. Pendant la série, **⏹ Stop** remplace **🤖 Automatisation SMM**. La tâche en cours peut se terminer avant le bilan.
 
 Le bilan affiche le total de la série, puis le nombre de tâches validées par pseudo sur l’ensemble des tours. Chaque compte a son détail de commentaires, likes et follows. Les stories apparaissent si le compte en a validé.
 

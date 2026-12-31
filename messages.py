@@ -12,25 +12,11 @@ SMM_ACTIONS = {"status": "📊 Mon statut", "start": "▶ Commencer l'automatisa
                "stats": "📈 Mes statistiques",
                "disconnect": "🔌 Arrêter la connexion locale",
                "removeaccount": "🗑 Retirer mon compte local"}
-SMM_TASK_TYPES = {
-    "follow": frozenset({"follow"}),
-    "like": frozenset({"like"}),
-    "both": frozenset({"follow", "like"}),
-    "comment": frozenset({"comment"}),
-    "story": frozenset({"story"}),
-    "all": frozenset({"follow", "like", "comment", "story"}),
-}
-TASK_TYPE_LABELS = {
-    SMM_TASK_TYPES["follow"]: "Follow seulement",
-    SMM_TASK_TYPES["like"]: "Like seulement",
-    SMM_TASK_TYPES["both"]: "Follow et Like",
-    SMM_TASK_TYPES["comment"]: "commentaires Instagram",
-    SMM_TASK_TYPES["story"]: "stories Instagram",
-    SMM_TASK_TYPES["all"]: "Follow, Like, commentaires et stories Instagram",
-}
-TASK_COUNT_HINT = ("Envoie un nombre entier de 1 à 10000, par exemple 3.\n"
-                   "Seules les tâches validées comptent.\n"
-                   "Pour continuer sans limite, envoie 0. Touche ⏹ Stop pour arrêter.")
+SMM_TASK_TYPES = frozenset({"follow", "like", "comment", "story"})
+SMM_TASKS_LABEL = "Mode Tout · likes, follows, commentaires et stories"
+TASK_COUNT_HINT = (f"{SMM_TASKS_LABEL}\n"
+                   "Envoie un nombre entier de 1 à 10000 ou 0 pour continuer sans limite.\n"
+                   "Seules les tâches validées comptent. Touche ⏹ Stop pour arrêter.")
 SMM_AUTH_NETWORKS = {"instagram.com": "Instagram"}
 SMM_AUTH_PREFIX = "DemondraBot · 🔐 Connecter "
 SMM_FIX_COMMAND = re.compile(r"^/fix(?:_([a-z0-9_.-]{1,30})|id_([1-9][0-9]{0,18}))$", re.I | re.ASCII)
