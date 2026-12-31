@@ -1,8 +1,10 @@
 """Sélection et configuration de Chromium."""
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from .. import automation as runtime
@@ -29,6 +31,8 @@ def _launch_kw(cfg: dict, headless: bool = True, *, proxy: str | None = None) ->
         executable_path=executable or None,
         args=["--no-sandbox", "--disable-dev-shm-usage"],
     )
+    if not headless and _is_termux():
+        options["args"].extend(["--window-position=0,0", "--start-maximized"])
     if proxy:
         options["proxy"] = {"server": proxy, "bypass": "<-loopback>"}
         options["args"].extend([
@@ -37,30 +41,105 @@ def _launch_kw(cfg: dict, headless: bool = True, *, proxy: str | None = None) ->
     return options
 
 
-def _is_mobile(cfg: dict) -> bool:
-    """Mobile explicite, sinon détection Termux/Android de l'appareil compagnon.
-
-    Le user-agent du navigateur n'existe qu'après création du contexte :
-    impossible de s'en servir pour décider de ce même contexte.
-    """
-    setting = cfg.get("mobile")
-    if setting is not None:
-        return bool(setting)
+def _is_termux() -> bool:
     if os.getenv("TERMUX_VERSION"):
         return True
     termux_root = "/data/data/com.termux"
     return Path(termux_root).exists() or termux_root in sys.executable or termux_root in sys.prefix
 
 
-def _context_kw(cfg: dict) -> dict:
-    """Vue mobile pour Termux/phone (Chromium uniquement) : écran tactile Android."""
-    if not _is_mobile(cfg):
-        return {}
-    return dict(
-        viewport={"width": 390, "height": 844},
-        is_mobile=True,
-        has_touch=True,
-        device_scale_factor=2,
-        user_agent=("Mozilla/5.0 (Linux; Android 13; Pixel 7 Build/TQ3A.230901.001) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"),
-    )
+def _context_kw(cfg: dict, *, headless: bool = True) -> dict:
+    """La page visible sous Termux suit la surface réelle de Chromium."""
+    termux = _is_termux()
+    native = termux and not headless
+    mobile = termux if cfg.get("mobile") is None else bool(cfg["mobile"])
+    options = {"no_viewport": True} if native else {}
+    if mobile:
+        options.update(
+            has_touch=True,
+            user_agent=("Mozilla/5.0 (Linux; Android 13; Pixel 7 Build/TQ3A.230901.001) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"),
+        )
+        # Playwright interdit is_mobile et device_scale_factor avec no_viewport.
+        if not native:
+            options.update(viewport={"width": 390, "height": 844}, is_mobile=True, device_scale_factor=2)
+    return options
+
+
+async def _fit_x11(session, bounds: dict) -> None:
+    window = await session.send("Browser.getWindowForTarget")
+    current = window["bounds"]
+    if current["windowState"] not in ("normal", "maximized"):
+        return
+    if all(abs(current.get(key, 0) - value) <= 1 for key, value in bounds.items()):
+        return
+
+    target = {"windowId": window["windowId"]}
+    if current["windowState"] == "maximized":
+        # Certains serveurs X conservent les dimensions de l’orientation précédente.
+        await session.send("Browser.setWindowBounds", {**target, "bounds": {"windowState": "normal"}})
+    await session.send("Browser.setWindowBounds", {**target, "bounds": bounds})
+    actual = (await session.send("Browser.getWindowBounds", target))["bounds"]
+    # La largeur minimale d’une fenêtre normale peut dépasser celle d’un écran étroit.
+    if actual["width"] > bounds["width"] + 1 or actual["height"] > bounds["height"] + 1:
+        await session.send("Browser.setWindowBounds", {**target, "bounds": {"windowState": "maximized"}})
+
+
+async def _watch_x11(page) -> None:
+    """Sans gestionnaire de fenêtres, X11 peut changer de taille sans redimensionner Chromium."""
+    from playwright.async_api import Error as PlaywrightError
+
+    session = None
+    previous = None
+    try:
+        session = await page.context.new_cdp_session(page)
+        while not page.is_closed():
+            try:
+                bounds = await page.evaluate("""() => ({
+                    left: screen.availLeft, top: screen.availTop,
+                    width: screen.availWidth, height: screen.availHeight
+                })""")
+            except PlaywrightError:  # Une navigation peut remplacer le document pendant la lecture.
+                await asyncio.sleep(1)
+                continue
+            if bounds != previous and bounds["width"] > 0 and bounds["height"] > 0:
+                await _fit_x11(session, bounds)
+                previous = bounds
+            await asyncio.sleep(1)
+    except PlaywrightError:
+        if not page.is_closed():
+            runtime.log.info("Redimensionnement X11 indisponible. Chromium conserve la taille de sa fenêtre.")
+    finally:
+        if session is not None:
+            with suppress(PlaywrightError):
+                await session.detach()
+
+
+@asynccontextmanager
+async def _window_size(page):
+    if not _is_termux():
+        yield
+        return
+    watcher = asyncio.create_task(_watch_x11(page))
+    try:
+        yield
+    finally:
+        watcher.cancel()
+        with suppress(asyncio.CancelledError):
+            await watcher
+
+
+@asynccontextmanager
+async def _manual_page(cfg: dict, directory: Path):
+    from playwright.async_api import async_playwright
+
+    launch = _launch_kw(cfg, headless=False)
+    async with async_playwright() as pw:
+        context = await pw.chromium.launch_persistent_context(
+            str(directory), **launch, **_context_kw(cfg, headless=False))
+        try:
+            page = context.pages[0] if context.pages else await context.new_page()
+            async with _window_size(page):
+                yield page
+        finally:
+            await context.close()

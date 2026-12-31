@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .. import automation as runtime
 from ..config.paths import profile_path
-from .chromium import _context_kw, _launch_kw
+from .chromium import _manual_page
 from .links import web_host
 from .profiles import (
     _domain_core,
@@ -34,24 +34,14 @@ async def manual_login(domain_arg: str, *, cfg: dict, base: Path) -> None:
     if not prof:
         domaines = ", ".join(p.get("domain", "?") for p in cfg.get("logins", [])) or "(aucun profil)"
         raise SystemExit(f"Aucun profil pour '{domain_arg}'. Profils configurés : {domaines}")
-    launch_kw = _launch_kw(cfg, headless=False)
-    from playwright.async_api import async_playwright
-
     data_dir = prof.get("user_data_dir") or f"sessions/{prof['domain'].split('.')[0]}"
-    async with async_playwright() as pw:
-        ctx = await pw.chromium.launch_persistent_context(
-            str(profile_path(base, data_dir)), **launch_kw, **_context_kw(cfg)
-        )
-        try:
-            page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-            if not prof.get("user_data_dir") and prof.get("cookies_file"):
-                await runtime._load_cookies(page, prof, base)
-            await page.goto(prof.get("url") or f"https://{prof['domain']}",
-                            wait_until="domcontentloaded", timeout=60000)
-            print(f"Connecte-toi à {prof['domain']} dans la fenêtre ouverte, puis reviens ici.")
-            await asyncio.to_thread(input, "Après connexion réussie, appuie sur Entrée pour sauvegarder la session… ")
-        finally:
-            await ctx.close()
+    async with _manual_page(cfg, profile_path(base, data_dir)) as page:
+        if not prof.get("user_data_dir") and prof.get("cookies_file"):
+            await runtime._load_cookies(page, prof, base)
+        await page.goto(prof.get("url") or f"https://{prof['domain']}",
+                        wait_until="domcontentloaded", timeout=60000)
+        print(f"Connecte-toi à {prof['domain']} dans la fenêtre ouverte, puis reviens ici.")
+        await asyncio.to_thread(input, "Après connexion réussie, appuie sur Entrée pour sauvegarder la session… ")
     data_profile = {**prof, "user_data_dir": data_dir}
     session = runtime.profile_session_cookie_names(data_profile, base)
     verified = (bool(await runtime.verified_instagram_username(data_profile, cfg=cfg, base=base))

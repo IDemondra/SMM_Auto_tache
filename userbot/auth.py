@@ -5,6 +5,7 @@ import asyncio
 
 from .. import automation
 from .. import userbot as runtime
+from ..automation.chromium import _manual_page
 from ..config.paths import profile_path
 from ..messages import (
     SMM_AUTH_NETWORKS,
@@ -33,35 +34,23 @@ async def _wait_for_session(page, prof: dict, timeout: float, interval: float = 
 
 async def _open_auth_window(prof: dict, *, wait_for_close: bool = False) -> str:
     """Ouvre Chromium local; le parcours manuel peut attendre sa fermeture sans délai."""
-    launch_kw = automation._launch_kw(runtime.CFG, headless=False)
-    from playwright.async_api import async_playwright
     from playwright.async_api import TimeoutError as PlaywrightTimeout
 
     data_dir = prof.get("user_data_dir") or f"sessions/{prof['domain'].split('.')[0]}"
-    async with async_playwright() as pw:
-        ctx = await pw.chromium.launch_persistent_context(
-            str(profile_path(runtime.BASE, data_dir)), **launch_kw, **automation._context_kw(runtime.CFG)
-        )
+    async with _manual_page(runtime.CFG, profile_path(runtime.BASE, data_dir)) as page:
+        if not prof.get("user_data_dir") and prof.get("cookies_file"):
+            await automation._load_cookies(page, prof, runtime.BASE)
         try:
-            page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-            if not prof.get("user_data_dir") and prof.get("cookies_file"):
-                await automation._load_cookies(page, prof, runtime.BASE)
-            try:
-                await page.goto(prof.get("url") or f"https://{prof['domain']}",
-                                wait_until="domcontentloaded", timeout=60000)
-            except PlaywrightTimeout:
-                runtime.log.warning("Chargement de %s incomplet; Chromium reste ouvert pour la vérification manuelle.",
-                                    prof["domain"])
-            if wait_for_close:
-                await page.wait_for_event("close", timeout=0)  # 0 = aucun délai, fermeture manuelle seule
-                outcome = "closed"
-            else:
-                outcome = await _wait_for_session(page, prof, float(runtime.CFG.get("auth_timeout_seconds", 300)))
-        finally:
-            try:
-                await ctx.close()  # enregistre les cookies de session dans le profil local
-            except Exception:
-                pass
+            await page.goto(prof.get("url") or f"https://{prof['domain']}",
+                            wait_until="domcontentloaded", timeout=60000)
+        except PlaywrightTimeout:
+            runtime.log.warning("Chargement de %s incomplet; Chromium reste ouvert pour la vérification manuelle.",
+                                prof["domain"])
+        if wait_for_close:
+            await page.wait_for_event("close", timeout=0)  # 0 = aucun délai, fermeture manuelle seule
+            outcome = "closed"
+        else:
+            outcome = await _wait_for_session(page, prof, float(runtime.CFG.get("auth_timeout_seconds", 300)))
     data_profile = {**prof, "user_data_dir": data_dir}
     session = automation.profile_session_cookie_names(data_profile, runtime.BASE)
     verified = (

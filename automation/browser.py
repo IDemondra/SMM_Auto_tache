@@ -5,7 +5,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 
 from .. import automation as runtime
 from ..config.paths import profile_path
-from .chromium import _context_kw, _launch_kw
+from .chromium import _context_kw, _launch_kw, _window_size
 from .profiles import _INSTAGRAM_VIEWER, InstagramSessionChallenge, instagram_session_issue, profile_key
 
 
@@ -76,20 +76,24 @@ class TaskBrowser:
                 if keep and any(p is not prof and p.get("user_data_dir")
                                 and profile_path(base, p["user_data_dir"]).resolve() == directory for p in cfg["logins"]):
                     raise RuntimeError("Deux profils utilisent le même dossier de session.")
-                launch_kw = _launch_kw(cfg, headless=bool(cfg.get("headless", True)), proxy=proxy)
+                headless = bool(cfg.get("headless", True))
+                launch_kw = _launch_kw(cfg, headless=headless, proxy=proxy)
+                context_kw = _context_kw(cfg, headless=headless)
                 pw = await self._stack.enter_async_context(async_playwright())
                 if directory:
                     context = await pw.chromium.launch_persistent_context(
-                        str(directory), **launch_kw, **_context_kw(cfg))
+                        str(directory), **launch_kw, **context_kw)
                     self._stack.push_async_callback(context.close)
                     page = context.pages[0] if context.pages else await context.new_page()
                 else:
                     browser = await pw.chromium.launch(**launch_kw)
                     self._stack.push_async_callback(browser.close)
-                    context = await browser.new_context(**_context_kw(cfg), service_workers="block")
+                    context = await browser.new_context(**context_kw, service_workers="block")
                     if route_handler is not None:
                         await context.route("**/*", route_handler)
                     page = await context.new_page()
+                if not headless:
+                    await self._stack.enter_async_context(_window_size(page))
                 if prof:
                     await runtime._load_cookies(page, prof, base)
                 self._page, self._key = page, key

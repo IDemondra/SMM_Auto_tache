@@ -102,6 +102,8 @@ export DISPLAY=:1
 
 La première ligne démarre le serveur d’affichage. Si celui-ci tourne déjà sur `:1`, seule la ligne `export DISPLAY=:1` est nécessaire. Garde ce terminal ouvert : la fenêtre apparaît au lancement de la commande de connexion de l’étape 6.
 
+La fenêtre Chromium utilise la surface disponible dans Termux:X11. Après une rotation du téléphone ou l’ouverture du clavier, laisse environ une seconde à Chromium pour s’ajuster si X11 a changé de taille. Les tâches sans fenêtre conservent leurs dimensions habituelles.
+
 #### 6. Connecter un ou plusieurs comptes Instagram
 
 **Un seul compte** : ouvre le profil Instagram par défaut.
@@ -165,6 +167,7 @@ En [veille profonde](https://developer.android.com/training/monitoring-device-st
 | `termux-x11: command not found` | Dans Termux, lance `pkg install x11-repo` puis `pkg install termux-x11-nightly`. |
 | Aucune icône Termux:X11 sur le téléphone | Installe l’APK Android de l’étape 1. |
 | Chromium ne s’affiche pas | Vérifie que `echo "$DISPLAY"` affiche `:1` dans le terminal qui lance SMM. Reprends les étapes 5 et 6, puis ouvre l’application Termux:X11. |
+| Grande bande blanche à droite ou boutons hors écran | Dans Termux:X11, ouvre **⚙️ → Output → Display resolution mode**, choisis **Native**, puis rouvre le profil. Si le clavier recouvre le bas de la page, masque-le pour retrouver toute la hauteur. |
 | `No module named smm` | Reviens dans le dossier qui contient `requirements-termux.txt` et relance `python -m smm`. |
 | `RecursionError` dans `smm.py` avec une ancienne version | Mets à jour le lanceur. En attendant, si le dossier est `~/SMM_Auto_tache` et contient `__main__.py`, fais `cd ~` puis `python -m SMM_Auto_tache`. |
 
