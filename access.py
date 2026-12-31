@@ -11,7 +11,7 @@ from .messages import SMM_ACCESS_PREFIX, SMM_ACCESS_TTL
 CHECK_INTERVAL = SMM_ACCESS_TTL // 3
 CHECK_TIMEOUT = 12
 OFFLINE_TIMEOUT = 600  # coupure serveur tolérée avant abandon (redéploiement Docker inclus)
-UNAVAILABLE = ("DemondraBot ne confirme plus l’accès. Vérifie ta connexion et touche 🏠 Menu dans @DemondraBot. "
+UNAVAILABLE = ("DemondraBot ne confirme plus l’accès. Vérifie ta connexion et envoie /start à @DemondraBot. "
                "Quand le bot répond, relance python -m smm. Si le problème persiste, préviens l’administrateur.")
 REVOKED = "Accès SMM retiré. Dans @DemondraBot, touche 🔑 Demander un PIN ou envoie /code."
 

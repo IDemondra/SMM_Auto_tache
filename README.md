@@ -104,7 +104,7 @@ python -m smm
 
 **Pour ajouter ou reconnecter un compte Instagram**, vérifie que tu as suivi l’étape 5 avant de lancer le compagnon.
 
-1. Dans DemondraBot, ouvre **🏠 Menu → 🔐 Authentification**. Touche **➕ Ajouter un compte Instagram** ou choisis un compte existant.
+1. Dans DemondraBot, envoie `/start` puis ouvre **🔐 Authentification**. Touche **➕ Ajouter un compte Instagram** ou choisis un compte existant.
 2. Dans **Termux:X11**, termine la connexion et les vérifications Instagram dans Chromium. Ferme la fenêtre pour enregistrer la session.
 3. Dans le bot, vérifie le compte dans **📊 Mon statut**.
 
@@ -163,9 +163,9 @@ PY
 1. Aucun fichier de configuration n’est requis. Pour régler une variable facultative (`SMM_DRY_RUN`, `SMM_ACCOUNT_USERNAME`…), copie `.env.example` vers `data/.env` depuis la racine du compagnon.
 2. Dans ton chat privé avec [DemondraBot](https://t.me/DemondraBot), envoie `/start`, appuie sur **🔑 Demander un PIN**, puis choisis ton offre : **essai gratuit de 30 minutes** (une seule fois par compte) ou **abonnement de 30 jours**. L’administrateur reçoit ta demande et te transmet un PIN de 8 chiffres : saisis-le ici, en privé, dans les 15 minutes. Ne le confonds pas avec le code de connexion Telegram et ne l’envoie jamais dans un groupe.
 3. Lance `python -m smm`. À la première connexion, saisis ton numéro et le code Telegram dans le terminal du compagnon. La session est réutilisée aux lancements suivants.
-4. Laisse le terminal ouvert et touche **🏠 Menu** dans DemondraBot. Ouvre **📊 Mon statut** pour vérifier la connexion, puis **🔐 Authentification** → **➕ Ajouter un compte Instagram** pour connecter ton premier compte.
+4. Laisse le terminal ouvert et envoie `/start` à DemondraBot. Ouvre **📊 Mon statut** pour vérifier la connexion, puis **🔐 Authentification** → **➕ Ajouter un compte Instagram** pour connecter ton premier compte.
 
-Si le compagnon est hors ligne, **🏠 Menu** te rappelle la commande à lancer. Vérifie que la console utilise bien le compte qui a validé le PIN. Chaque installation garde sa session Telegram et ses profils de navigateur en local. Pour un autre compte Telegram, installe le compagnon dans un dossier séparé.
+Si le compagnon est hors ligne, `/start` te rappelle la commande à lancer. Vérifie que la console utilise bien le compte qui a validé le PIN. Chaque installation garde sa session Telegram et ses profils de navigateur en local. Pour un autre compte Telegram, installe le compagnon dans un dossier séparé.
 
 Le compagnon attend l’accord de DemondraBot avant d’écouter les tâches. Il vérifie ensuite ton accès toutes les 30 secondes, sans message dans la conversation. Si le bot ne répond plus pendant 90 secondes, le compagnon s’arrête. Vérifie ta connexion et relance-le une fois le bot disponible. Si une ancienne console s’est fermée brutalement, attends au maximum 90 secondes avant de relancer.
 
@@ -197,7 +197,9 @@ Le retrait efface l’entrée de `data/config.json`, le dossier Chromium du prof
 
 À chaque tour, le compagnon mélange les comptes disponibles et les essaie une fois chacun. Si SMM Kingdom annonce qu’un compte est en vérification 🟡 ou sans tâche, il passe au suivant.
 
-Dans `data/config.json`, ajoute `"instagram_tasks_per_account": 2` à la racine pour limiter chaque compte à deux tâches validées par tour. La valeur par défaut `0` conserve le fonctionnement sans plafond. Utilise un entier positif ou nul et relance le programme après modification. Les tâches ignorées ne comptent pas. L’objectif global de la série reste prioritaire.
+Avant de démarrer une série, ouvre **🤖 Automatisation SMM → 🔢 Tâches par compte** dans Telegram. Choisis **2**, **5**, **10** ou envoie un entier de 0 à 10 000. Avec **2**, le bot change de compte après deux tâches validées dans le tour. Les tâches ignorées ne comptent pas. L’objectif global de la série reste prioritaire.
+
+Choisis **♾ Illimité** ou envoie `0` pour rétablir le réglage par défaut. La valeur s’enregistre sous `instagram_tasks_per_account` dans le fichier `data/config.json` de l’appareil qui exécute les tâches. Elle s’applique dès la prochaine série, sans redémarrage.
 
 Si le plafond est atteint et que SMM Kingdom propose une autre tâche, le compagnon revient au menu avec **🔙Back** sans accepter ni ignorer la tâche. Il reprend ensuite par **📝Tasks📝 → Instagram** pour sélectionner le prochain compte.
 
@@ -213,7 +215,7 @@ Une fois le tour terminé, le compagnon attend entre **20 et 60 secondes** avant
 
 Les pauses SMM Kingdom restent enregistrées après redémarrage. Si la réponse de SMM Kingdom est ambiguë ou absente, la pause reste active. La table `instagram_restrictions` de `data/smm_tasks.db` conserve le profil, le motif et la date UTC de chaque suspension Instagram.
 
-Ouvre **🤖 Automatisation SMM → Commencer l’automatisation**. Indique un nombre de 1 à 10 000 ou `0` pour une série sans limite. Choisis ensuite Follow, Like, Follow + Like, Commentaires, Stories ou **Tout**. Pendant la série, **⏹ Stop** apparaît à côté du menu. La tâche en cours peut se terminer avant le bilan.
+Ouvre **🤖 Automatisation SMM → Commencer l’automatisation**. Indique un nombre de 1 à 10 000 ou `0` pour une série sans limite. Choisis ensuite Follow, Like, Follow + Like, Commentaires, Stories ou **Tout**. Pendant la série, **⏹ Stop** remplace **🤖 Automatisation SMM**. La tâche en cours peut se terminer avant le bilan.
 
 Si une tâche échoue, le compagnon clique sur **Skip** quand il peut identifier un seul bouton. Si le bouton manque, si le clic échoue ou si SMM Kingdom ne répond plus, le compagnon passe aux autres tâches ou revient au menu. Il respecte les délais imposés par Telegram. Une tâche ignorée ne compte pas dans l’objectif.
 

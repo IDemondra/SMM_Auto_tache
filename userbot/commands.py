@@ -4,11 +4,13 @@ from __future__ import annotations
 import asyncio
 import re
 
+from .. import automation
 from .. import userbot as runtime
 from ..messages import (
     SMM_ACTIONS,
     SMM_AUTH_NETWORKS,
     SMM_AUTH_PREFIX,
+    SMM_LIMIT_PREFIX,
     SMM_REMOVE_PREFIX,
     SMM_TASK_TYPES,
     TASK_COUNT_HINT,
@@ -25,6 +27,26 @@ async def control(text: str, controller: int) -> None:
     if runtime.SHUTDOWN_TASK is not None:
         return
     text = (text or "").strip()
+    if text.startswith(SMM_LIMIT_PREFIX):
+        if controller != runtime.CONTROLLER_ID:
+            return
+        raw = text.removeprefix(SMM_LIMIT_PREFIX)
+        if not re.fullmatch(r"[0-9]{1,5}", raw) or (limit := int(raw)) > 10000:
+            return
+        if runtime.RUN_ACTIVE:
+            reply = "Arrête la série avec ⏹ Stop avant de modifier la limite."
+        else:
+            try:
+                automation._save_config({**runtime.CFG, "instagram_tasks_per_account": limit}, runtime.BASE)
+            except OSError:
+                reply = "Impossible d’enregistrer la limite. Vérifie les droits d’écriture du dossier data."
+            else:
+                runtime.CFG["instagram_tasks_per_account"] = limit
+                reply = (f"✅ Limite enregistrée · {limit} tâche{'s' if limit > 1 else ''} par compte et par tour."
+                         if limit else "✅ Limite retirée. Chaque compte peut effectuer toutes ses tâches disponibles.")
+        await runtime._send_state_sync(controller)
+        await runtime._send_controller_notice(runtime.CLIENT, controller, reply)
+        return
     if text.startswith(SMM_REMOVE_PREFIX):
         if controller != runtime.CONTROLLER_ID:
             return

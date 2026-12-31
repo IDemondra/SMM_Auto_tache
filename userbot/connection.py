@@ -238,7 +238,7 @@ async def _run_session(entity, access: CompanionAccess, handlers: set) -> None:
             print("⏰ Aucune réponse du distributeur dans le délai imparti.")
         return
 
-    runtime.log.info("Compagnon connecté. Dans @DemondraBot, touche 🏠 Menu puis 📊 Mon statut.")
+    runtime.log.info("Compagnon connecté. Dans @DemondraBot, envoie /start puis touche 📊 Mon statut.")
     await runtime._send_state_sync(access.peer.id)
 
     @runtime.CLIENT.on(events.MessageEdited(chats=entity, incoming=True, forwards=False))

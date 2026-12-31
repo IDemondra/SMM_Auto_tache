@@ -33,6 +33,7 @@ TASK_COUNT_HINT = ("Envoie un nombre entier de 1 à 10000, par exemple 3.\n"
                    "Pour continuer sans limite, envoie 0. Touche ⏹ Stop pour arrêter.")
 SMM_AUTH_NETWORKS = {"instagram.com": "Instagram"}
 SMM_AUTH_PREFIX = "DemondraBot · 🔐 Connecter "
+SMM_LIMIT_PREFIX = "DemondraBot · 🔢 Tâches par compte · "
 SMM_REMOVE_PREFIX = "DemondraBot · 🗑 Retrait Instagram · "
 SMM_OFFLINE_PREFIX = "🔌 Arrêt du compagnon"
 SMM_REPORT_PREFIX = "DemondraBot · 📣 Rapport compagnon : "
@@ -109,12 +110,14 @@ def auth_status_lines(connected, *, telegram_connected: bool = True) -> list[str
 
 
 def companion_state_payload(accounts, detail_lines, *, telegram_connected: bool = True, running: bool = False,
-                            removal_ids: dict | None = None) -> str:
+                            removal_ids: dict | None = None, instagram_tasks_per_account: int | None = None) -> str:
     """Message de synchro silencieuse : comptes (clé, libellé, connecté) + lignes de détail."""
     data = {"telegram": bool(telegram_connected), "running": running,
             "accounts": [{"key": key, "label": label, "connected": bool(connected)}
                          for key, label, connected in accounts],
             "detail": list(detail_lines)}
+    if instagram_tasks_per_account is not None:
+        data["instagram_tasks_per_account"] = instagram_tasks_per_account
     if removal_ids:
         for account in data["accounts"]:
             if account["key"] in removal_ids:

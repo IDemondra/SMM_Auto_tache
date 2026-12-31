@@ -141,8 +141,9 @@ async def _send_state_sync(controller: int, *, state=None) -> None:
         previous = runtime.CFG.get("_removal_ids", {})
         refs = {key: previous.get(key) or secrets.token_hex(12) for key, _, _ in rows}
         runtime.CFG["_removal_ids"] = refs
-        payload = companion_state_payload(rows, detail, running=runtime.RUN_ACTIVE and not runtime.STOP_REQUESTED,
-                                          removal_ids=refs)
+        payload = companion_state_payload(
+            rows, detail, running=runtime.RUN_ACTIVE and not runtime.STOP_REQUESTED, removal_ids=refs,
+            instagram_tasks_per_account=runtime.CFG.get("instagram_tasks_per_account", 0))
         await _send_companion_payload(runtime.CLIENT, controller, payload)
     except Exception as error:
         runtime.log.warning("Synchro d'état du compagnon impossible (%s)", type(error).__name__)
