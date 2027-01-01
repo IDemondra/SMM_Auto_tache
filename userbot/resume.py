@@ -18,13 +18,13 @@ from .accounts import (
 )
 from .guards import account_blocked
 from .history import guarded_history
-from .parsing import extract_task_urls, guess_action
+from .parsing import _flatten_buttons, extract_task_urls, guess_action
 from .proofs import _requests_proof
 from .storage import db_new_task, last_task_profile
 
 
 class ResumeUnavailable(RuntimeError):
-    """Une proposition est ouverte mais son compte ne peut pas être confirmé."""
+    """La conversation ne permet pas de continuer la reprise en sécurité."""
 
 
 def _receipt(msg):
@@ -136,7 +136,7 @@ def _task_owner(older):
 
 
 async def resume_tasks(recent, profiles, menu):
-    """Ne réserver les propositions encore ouvertes qu'au moment de leur exécution normale."""
+    """None si aucune offre, liste vide si le compte est introuvable, sinon tâches à reprendre."""
     tasks = []
     for msg in recent:
         if getattr(msg, "out", False) or getattr(msg, "fwd_from", None):
@@ -152,19 +152,42 @@ async def resume_tasks(recent, profiles, menu):
         tasks.append(msg)
     if not tasks:
         return None
-    owner = _task_owner(m for m in recent if m.id < tasks[-1].id)
-    if not owner or not owner[0]:
-        raise ResumeUnavailable("Tâche en attente dans SMM. Impossible d’identifier le profil. "
-                                "Sélectionne le compte dans SMM puis relance l’automatisation.")
-    label, saved_account = owner
-    if label in runtime.FLAGGED_ACCOUNTS or label in menu.reviewed:
-        raise ResumeUnavailable("Tâche en attente dans SMM. Le profil concerné est signalé ou en vérification.")
+    label, saved_account = _task_owner(m for m in recent if m.id < tasks[-1].id) or ("", None)
+    if not label or label in runtime.FLAGGED_ACCOUNTS or label in menu.reviewed:
+        return [], label
     while label not in profiles and menu.deferred and not runtime.STOP_REQUESTED:
         await menu.find_more(profiles)
     account = profiles.get(label)
     if not account or (saved_account and account != saved_account) or account_blocked(account):
-        raise ResumeUnavailable("Tâche en attente dans SMM. Vérifie la connexion du profil avant de relancer.")
+        return [], label
     return list(reversed(tasks)), label
+
+
+async def back_to_menu(client, entity, timeout, interval):
+    """Quitter une tâche sans profil confirmé, sans réutiliser le clavier antérieur."""
+    from telethon.errors import RPCError
+
+    if runtime.STOP_REQUESTED or runtime.GUARD.paused or not runtime.RUN_ACTIVE:
+        return []
+    runtime.SELECTED_ACCOUNT = None
+    runtime.log.info("Profil de la tâche introuvable ou indisponible. Retour au choix du compte.")
+    failure = "Retour au menu non confirmé par SMM. Vérifie la conversation avant de relancer."
+    try:
+        replies = await runtime.send_and_wait(client, entity, "🔙Back", timeout, interval)
+    except (OSError, TimeoutError, RPCError, RuntimeError, ValueError) as error:
+        raise ResumeUnavailable(failure) from error
+    if runtime.STOP_REQUESTED or runtime.GUARD.paused or not runtime.RUN_ACTIVE:
+        return []
+    recent = [msg for msg in reversed(replies or ()) if not getattr(msg, "out", False) and not _receipt(msg)]
+    if not recent or extract_task_urls(recent[0]):
+        raise ResumeUnavailable(failure)
+    latest = recent[0]
+    home = any(_command(button.text) == "tasks" for button in _flatten_buttons(latest)
+               if getattr(button, "text", None) and not getattr(button, "url", None))
+    if not (home or _command(comments.message_text(latest)) in ("menu", "main menu", "menu principal")
+            or _is_account_prompt(latest) or network_prompt(latest)):
+        raise ResumeUnavailable(failure)
+    return recent
 
 
 async def resume_keyboard(recent, profiles, menu):

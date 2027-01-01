@@ -19,7 +19,7 @@ from .guards import _process_flagged, account_blocked
 from .history import guarded_history, tasks_after
 from .parsing import extract_task_urls
 from .proofs import _requests_proof
-from .resume import initial_history, network_prompt, resume_keyboard, resume_tasks
+from .resume import back_to_menu, initial_history, network_prompt, resume_keyboard, resume_tasks
 from .storage import _discard_follow, _pending_account, db_new_skip, db_new_task
 
 
@@ -43,10 +43,12 @@ def _resume_follow(recent, profiles, reviewed=(), *, defer_skip=False):
             account = _pending_account(key)
             if account:
                 if account_blocked(account):
-                    return None
+                    return (msg, None) if defer_skip else None
                 for label, profile in profiles.items():
                     if profile == account:
-                        return None if label in reviewed else (msg, label)
+                        if label in reviewed or label in runtime.FLAGGED_ACCOUNTS:
+                            return (msg, None) if defer_skip else None
+                        return msg, label
                 return msg, None  # Le profil enregistré n’est plus connecté.
             if reminder and not db_new_task(msg.id, urls[0], "follow", record=False):
                 return None  # Rappel tardif d’une tâche déjà validée ou ignorée.
@@ -54,7 +56,7 @@ def _resume_follow(recent, profiles, reviewed=(), *, defer_skip=False):
             if reminder and i + 1 < len(recent) and getattr(recent[i + 1], "out", False):
                 label = _account_label_key(comments.message_text(recent[i + 1]))
                 if label in reviewed or label in runtime.FLAGGED_ACCOUNTS:
-                    return None
+                    return (msg, None) if defer_skip else None
                 if label in profiles and db_new_task(msg.id, urls[0], "follow", account=profiles[label]):
                     return msg, label
             if reminder and (defer_skip or db_new_skip(msg.id, urls[0], "follow")):
@@ -86,42 +88,55 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     if runtime.GUARD.paused or runtime.STOP_REQUESTED:
         return ([], [], []), "", []
     reviewed = account_menu.reviewed if account_menu else set()
+    missing_follow = None
     if account_blocked(runtime.SELECTED_ACCOUNT):
         runtime.SELECTED_ACCOUNT = None
     if runtime.RUN_ACTIVE and domain == "instagram.com":
         deferred = bool(account_menu and account_menu.deferred)
-        pending = _resume_follow(recent, profiles, reviewed, defer_skip=deferred)
+        pending = _resume_follow(recent, profiles, reviewed, defer_skip=starting or deferred)
         if pending and pending[1] is None and deferred:
             # Récupérer aussi les anciens profils avant d'abandonner un rappel en cours.
             await account_menu.find_more(profiles, all_profiles=True)
             if runtime.STOP_REQUESTED:
                 return ([], [], []), "", []
-            pending = _resume_follow(recent, profiles, reviewed)
+            pending = _resume_follow(recent, profiles, reviewed, defer_skip=starting)
         if pending:
-            if account_menu:
-                account_menu.starting = False
             msg, label = pending
-            if label is None:
+            if label is not None:
+                if account_menu:
+                    account_menu.starting = False
+                runtime.SELECTED_ACCOUNT = profiles[label]
+                return ([], [], [msg]), label, list(previous_candidates)
+            if not starting:
                 runtime.SELECTED_ACCOUNT = None
                 runtime.log.warning("Abonnement ignoré. Aucun compte connecté ne correspond au rappel.")
                 if await _skip_task(msg, "follow") != "skip":
                     _discard_follow(msg.id)
                 return ([], [], []), "", list(previous_candidates)
-            runtime.SELECTED_ACCOUNT = profiles[label]
-            return ([], [], [msg]), label, list(previous_candidates)
+            missing_follow = msg
     restored = []
     if starting:
-        offer = await resume_tasks(recent, profiles, account_menu)
-        if not offer:
-            restored = await resume_keyboard(recent, profiles, account_menu)
+        offer = ([], "") if missing_follow is not None else await resume_tasks(recent, profiles, account_menu)
+        if runtime.STOP_REQUESTED or runtime.GUARD.paused:
+            return ([], [], []), "", []
+        if offer:
+            tasks, label = offer
+            account_menu.starting = False
+            if tasks:
+                runtime.SELECTED_ACCOUNT = profiles[label]
+                runtime.log.info("Reprise de la tâche en attente dans SMM.")
+                return ([], [], tasks), label, list(previous_candidates)
+            recent = await back_to_menu(client, entity, timeout, interval)
+            if not recent:
+                return ([], [], []), "", []
+            if missing_follow is not None:
+                _discard_follow(missing_follow.id)
+            if label:
+                exclude_labels = (*exclude_labels, label)
+        restored = await resume_keyboard(recent, profiles, account_menu)
         if runtime.STOP_REQUESTED or runtime.GUARD.paused:
             return ([], [], []), "", []
         account_menu.starting = False
-        if offer:
-            tasks, label = offer
-            runtime.SELECTED_ACCOUNT = profiles[label]
-            runtime.log.info("Reprise de la tâche en attente dans SMM.")
-            return ([], [], tasks), label, list(previous_candidates)
     # Un reçu tardif ne change pas le clavier actif du distributeur.
     incoming = [msg for msg in recent if not getattr(msg, "out", False)
                 and not runtime._COMPLETION_RECEIPT_RE.match(comments.message_text(msg))]
