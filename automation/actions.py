@@ -10,9 +10,8 @@ from urllib.parse import urlparse
 
 from .. import automation as runtime
 from .links import _matches_domain, web_host
-from .profiles import check_instagram_page
 
-_INSTAGRAM_DELAYS = {"like": (2, 4), "follow": (3, 5), "comment": (5, 10), "story": (5, 10)}
+_INSTAGRAM_DELAYS = {"like": (2, 4), "follow": (3, 5), "comment": (5, 10)}
 
 
 def _instagram_action_time(action: str) -> float | None:
@@ -232,28 +231,20 @@ def _instagram_story_username(url: str) -> str | None:
     return match.group(1).lower() if match else None
 
 
-async def _view_all_stories(page, cfg: dict, *, action_at: float | None = None, check_access=None) -> None:
-    """Avance dans les stories (flèche droite) jusqu'à la fermeture du viewer."""
-    deadline = time.monotonic() + float(cfg.get("story_view_timeout_seconds", 120))
-    viewer = page.locator('[role="dialog"]')
-    appeared = False
+async def _view_story(page, username: str, check_access=None) -> None:
+    """Attendre le premier média du profil, puis le laisser affiché cinq secondes."""
+    deadline = time.monotonic() + 5
+    media = page.locator("video:visible, img:visible")
     while time.monotonic() < deadline:
         if check_access:
             check_access()
-        visible = await viewer.count() > 0 and await viewer.first.is_visible()
-        if visible:
-            appeared = True
-            if action_at is not None:
-                # La lecture automatique peut fermer le lecteur pendant l'attente.
-                remaining = action_at - time.monotonic()
-                if remaining > 0:
-                    await asyncio.sleep(min(remaining, 0.5))
-                    continue
-                await check_instagram_page(page)
-            await page.keyboard.press("ArrowRight")
-            if action_at is not None:
-                action_at = _instagram_action_time("story")
-        elif appeared:
+        if _instagram_story_username(page.url) != username:
+            break
+        # Écarter les avatars et les médias qui ne sont pas encore chargés.
+        if await media.evaluate_all("""items => items.some(el =>
+            el.clientWidth >= 120 && el.clientHeight >= 120 &&
+            (el.tagName === 'VIDEO' ? el.readyState >= 2 : el.naturalWidth > 0))"""):
+            await _wait_for_action(time.monotonic() + 5, check_access)
             return
-        await asyncio.sleep(0.5 if action_at is not None else 1)
-    raise UnconfirmedClick("Stories non confirmées : le viewer ne s'est pas terminé.")
+        await asyncio.sleep(0.25)
+    raise UnconfirmedClick("Story non ouverte sur le profil demandé.")

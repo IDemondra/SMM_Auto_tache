@@ -16,7 +16,7 @@ from .actions import (
     UnconfirmedClick,
     _instagram_action_time,
     _instagram_story_username,
-    _view_all_stories,
+    _view_story,
     _wait_for_action,
 )
 from .links import _FOLLOWED, _REQUESTED, URL_RE, _matches_domain, classify, parse_instruction, web_host
@@ -61,6 +61,9 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
     # Un scénario personnalisé peut avoir déjà effectué une autre action.
     can_skip = series and not (task.get("scenario") or {}).get("steps")
     target = _instagram_target(task["url"], action) if can_skip else None
+    story = None
+    if not visit_only and not task.get("instruction_steps") and not (task.get("scenario") or {}).get("steps"):
+        story = _instagram_story_username(task["url"])
     verify_follow = task.get("verify_follow", False)
     if verify_follow and (action != "follow" or not target):
         raise RuntimeError("Impossible de rattacher la preuve à un profil Instagram.")
@@ -90,7 +93,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     raise RuntimeError(f"Page inaccessible (HTTP {status}).")
                 check_access = task.get("check_access")
                 wait_s = task.get("wait_seconds")
-                use_visit_wait = action_at is None and not (keep and (task.get("instruction_steps") or comment_text))
+                use_visit_wait = not story and action_at is None and not (keep and (task.get("instruction_steps") or comment_text))
                 if wait_s is not None or use_visit_wait:
                     await page.wait_for_timeout(
                         int(wait_s if wait_s is not None else cfg.get("visit_wait_seconds", 2)) * 1000
@@ -106,7 +109,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                             await check_instagram_page(page)
                         if login_profile_for(page.url, cfg, account=account) is not prof:
                             raise RuntimeError("Redirection vers un domaine inattendu après connexion.")
-                    if action_at is not None and action != "story" and not missing:
+                    if action_at is not None and not missing:
                         await _wait_for_action(action_at, check_access)
                     task["session_cookies"] = await runtime._session_cookie_names(page, prof)
                 needs_session = keep or verify_follow or task.get("auth_requested") or comment_text is not None
@@ -158,10 +161,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     await comments.publish(page, task["url"], comment_text, db=comment_db,
                                            profile=profile_key(prof), allowed=task["comment_allowed"])
                     task["comment_confirmed"] = True
-                elif (not visit_only and _instagram_story_username(task["url"])
-                        and not task.get("instruction_steps")
-                        and not (task.get("scenario") or {}).get("steps")):
-                    await _view_all_stories(page, cfg, action_at=action_at, check_access=check_access)
+                elif story:
+                    await _view_story(page, story, check_access)
                 elif not visit_only:
                     for txt in cfg.get("generic_click_texts", []):
                         if instagram:

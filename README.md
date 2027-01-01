@@ -208,7 +208,9 @@ Choisis **♾ Illimité** ou envoie `0` pour rétablir le réglage par défaut. 
 
 Si le plafond est atteint et que SMM Kingdom propose une autre tâche, le compagnon revient au menu avec **🔙Back** sans accepter ni ignorer la tâche. Il reprend ensuite par **📝Tasks📝 → Instagram** pour sélectionner le prochain compte.
 
-Le délai avant l’action inclut le chargement de la page. Le compagnon tire au hasard une durée de **2 à 4 s** pour un Like, **3 à 5 s** pour un Follow et **5 à 10 s** pour un commentaire ou une Story. Si la page met déjà 3 s à charger pour un Like prévu à 3 s, le compagnon agit dès que les vérifications sont terminées. Il n’ajoute aucune pause entre deux tâches ou deux comptes par défaut.
+Le délai avant l’action inclut le chargement de la page. Le compagnon tire au hasard une durée de **2 à 4 s** pour un Like, **3 à 5 s** pour un Follow et **5 à 10 s** pour un commentaire. Il n’ajoute aucune pause entre deux tâches ou deux comptes par défaut.
+
+Pour une Story, le compagnon attend **5 secondes après l’affichage du premier média**, puis envoie **Completed** sans parcourir les stories suivantes. Si aucun média n’apparaît dans les 5 secondes après le chargement de la page, il envoie **Skip**.
 
 Une fois le tour terminé, le compagnon attend entre **20 et 60 secondes** avant de mélanger à nouveau les comptes. Avec un seul compte, il attend aussi entre deux passages et reprend directement ce compte. **Stop** interrompt la pause. La progression est conservée et la recherche se termine dès que l’objectif est atteint.
 
