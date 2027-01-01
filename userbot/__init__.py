@@ -159,5 +159,6 @@ BACK_WORDS = ("back", "retour")  # bouton de sortie du distributeur
 _FOLLOW_ACTION_RE = re.compile(r"\bAction\s*:\s*Follow the profile\b", re.I)
 _PROOF_SAVED_RE = re.compile(r"\bscreenshots? saved successfully\b", re.I)
 _PROOF_WORDS = re.compile(r"\b(screenshots?|captures?|proofs?|preuves?|скриншот[а-я]*)\b", re.I)
-_COMPLETION_RECEIPT_RE = re.compile(r"^\W*thank you for completing the task\s*:", re.I)
+_COMPLETION_RECEIPT_RE = re.compile(
+    r"^\W*(?:thank you for completing the task\s*:|your balance has been replenished\b)", re.I)
 TaskResult = Literal["next", "proof", "skip", "failed"]

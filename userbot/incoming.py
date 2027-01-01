@@ -55,6 +55,9 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
     # Un reçu peut porter le clavier de la tâche précédente. Il ne confirme jamais une preuve.
     if runtime._COMPLETION_RECEIPT_RE.match(text):
         return
+    # Une proposition peut arriver en direct dès le dernier « Completed ».
+    if not runtime.RUN_ACTIVE and runtime.RUN_TARGET and runtime.RUN_DONE >= runtime.RUN_TARGET:
+        return
     if distributor_account_status(text) == "review":
         menu = runtime.RUN_MENU
         if menu and menu.last_chosen and distributor_account_status(text, menu.last_chosen) == "review":

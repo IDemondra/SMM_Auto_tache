@@ -233,6 +233,7 @@ class AccountMenu:
     """Conserve le clavier et les comptes en vérification pour la durée de la série."""
 
     def __init__(self):
+        self.starting = True
         self.deferred: list[tuple[int, dict]] = []
         self.retry: list[tuple[int, dict]] = []
         self.offered: list[str] = []

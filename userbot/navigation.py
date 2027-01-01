@@ -19,6 +19,7 @@ from .guards import _process_flagged, account_blocked
 from .history import guarded_history, tasks_after
 from .parsing import extract_task_urls
 from .proofs import _requests_proof
+from .resume import initial_history, network_prompt, resume_keyboard, resume_tasks
 from .storage import _discard_follow, _pending_account, db_new_skip, db_new_task
 
 
@@ -79,9 +80,13 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     domain = _network_domain(network)
     if profiles is None:
         profiles = await runtime._rotation_profiles(domain)
-    recent = await guarded_history(client, entity, 12)
+    starting = bool(runtime.RUN_ACTIVE and not runtime.DRY_RUN and domain == "instagram.com"
+                    and account_menu and account_menu.starting and not account_menu.last_chosen)
+    recent = await initial_history(client, entity, timeout) if starting else await guarded_history(client, entity, 12)
     if runtime.GUARD.paused or runtime.STOP_REQUESTED:
         return ([], [], []), "", []
+    if account_menu:
+        account_menu.starting = False
     reviewed = account_menu.reviewed if account_menu else set()
     if account_blocked(runtime.SELECTED_ACCOUNT):
         runtime.SELECTED_ACCOUNT = None
@@ -104,6 +109,17 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
                 return ([], [], []), "", list(previous_candidates)
             runtime.SELECTED_ACCOUNT = profiles[label]
             return ([], [], [msg]), label, list(previous_candidates)
+    restored = []
+    if starting:
+        offer = await resume_tasks(recent, profiles, account_menu)
+        if offer:
+            tasks, label = offer
+            runtime.SELECTED_ACCOUNT = profiles[label]
+            runtime.log.info("Reprise de la tâche en attente dans SMM.")
+            return ([], [], tasks), label, list(previous_candidates)
+        restored = await resume_keyboard(recent, profiles, account_menu)
+        if runtime.STOP_REQUESTED or runtime.GUARD.paused:
+            return ([], [], []), "", []
     # Un reçu tardif ne change pas le clavier actif du distributeur.
     incoming = [msg for msg in recent if not getattr(msg, "out", False)
                 and not runtime._COMPLETION_RECEIPT_RE.match(comments.message_text(msg))]
@@ -125,7 +141,13 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
                      if runtime.RUN_ACTIVE and previous_candidates and incoming else None)
     if not incoming and account_menu and account_menu.awaiting_choice:
         latest_status = "review"
-    if latest_status == "review":
+    if restored:
+        step1, step2 = [], []
+    elif starting and incoming and network_prompt(incoming[0]):
+        step1 = [incoming[0]]
+        step2 = await runtime.send_and_wait(client, entity, network.title(), timeout, interval)
+        current_network = domain
+    elif latest_status == "review":
         current_network = domain
     elif incoming and _is_account_prompt(incoming[0]):
         for msg in incoming:
@@ -168,8 +190,8 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     reuse = (latest_status == "review" or (latest_status == "empty" and not step2)
              or (not step1 and domain == current_network == "instagram.com"
                  and step2 and _is_account_prompt(step2[-1])))
-    candidates = _matching_accounts(available, profiles, domain, menu=account_menu,
-                                    previous=previous_candidates if reuse else None)
+    candidates = restored or _matching_accounts(available, profiles, domain, menu=account_menu,
+                                                previous=previous_candidates if reuse else None)
     if available and not candidates and account_menu and await account_menu.find_more(profiles):
         candidates = _matching_accounts(available, profiles, domain, menu=account_menu)
     excluded = {_account_label_key(label) for label in exclude_labels}

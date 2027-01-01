@@ -38,6 +38,8 @@ def db_init_seen() -> None:
                    "WHERE key NOT GLOB '*:skip'")
         db.execute("CREATE TABLE IF NOT EXISTS pending_follow (distributor INTEGER PRIMARY KEY,"
                    " message_id INTEGER NOT NULL, url TEXT NOT NULL, account TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS last_task_profile (distributor INTEGER PRIMARY KEY,"
+                   " message_id INTEGER NOT NULL, url TEXT NOT NULL, account TEXT NOT NULL, label TEXT NOT NULL)")
         _init_restrictions(db)
         db.commit()
 
@@ -70,10 +72,21 @@ def db_new_task(message_id: int, url: str, action: str, *, record: bool = True, 
             "WHERE NOT EXISTS (SELECT 1 FROM seen WHERE key IN (?, ?))",
             (key, url, action if runtime.DRY_RUN else "pending", _now(), *blocked_by),
         )
-        if cur.rowcount and not runtime.DRY_RUN and action == "follow" and account:
-            db.execute("INSERT OR REPLACE INTO pending_follow VALUES (?, ?, ?, ?)",
-                       (runtime.DISTRIBUTOR_ID, message_id, url, account))
+        if cur.rowcount and not runtime.DRY_RUN and account:
+            binding = (runtime.DISTRIBUTOR_ID, message_id, url, account)
+            if action == "follow":
+                db.execute("INSERT OR REPLACE INTO pending_follow VALUES (?, ?, ?, ?)", binding)
+            label = getattr(runtime.RUN_BROWSER, "_users", {}).get(account)
+            if runtime.RUN_ACTIVE and isinstance(label, str) and label:
+                db.execute("INSERT OR REPLACE INTO last_task_profile VALUES (?, ?, ?, ?, ?)", (*binding, label))
         return cur.rowcount == 1
+
+
+def last_task_profile():
+    """Repère local à recouper avec le message exact dans la conversation."""
+    with closing(sqlite3.connect(runtime.DB_PATH)) as db:
+        return db.execute("SELECT message_id, url, account, label FROM last_task_profile WHERE distributor=?",
+                          (runtime.DISTRIBUTOR_ID,)).fetchone()
 
 
 def _mark_validated(key, action: str) -> None:
