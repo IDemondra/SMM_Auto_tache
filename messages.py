@@ -14,9 +14,7 @@ SMM_ACTIONS = {"status": "📊 Mon statut", "start": "▶ Commencer l'automatisa
                "removeaccount": "🗑 Retirer mon compte local"}
 SMM_TASK_TYPES = frozenset({"follow", "like", "comment", "story"})
 SMM_TASKS_LABEL = "Mode Tout · likes, follows, commentaires et stories"
-TASK_COUNT_HINT = (f"{SMM_TASKS_LABEL}\n"
-                   "Envoie un nombre entier de 1 à 10000 ou 0 pour continuer sans limite.\n"
-                   "Seules les tâches validées comptent. Touche ⏹ Stop pour arrêter.")
+TASK_COUNT_HINT = "1 à 10 000 tâches · 0 = sans limite"
 SMM_AUTH_NETWORKS = {"instagram.com": "Instagram"}
 SMM_AUTH_PREFIX = "DemondraBot · 🔐 Connecter "
 SMM_FIX_COMMAND = re.compile(r"^/fix(?:_([a-z0-9_.-]{1,30})|id_([1-9][0-9]{0,18}))$", re.I | re.ASCII)

@@ -43,9 +43,10 @@ async def _send_controller_notice(client, controller: int, text: str) -> None:
 
 
 async def _shutdown_companion(controller: int, *, remove_session: bool) -> bool:
-    reply = "🔌 Compagnon arrêté. Session Telegram conservée sur cet appareil."
+    reply = ("🔌 Compagnon arrêté. Session Telegram conservée sur cet appareil.\n"
+             "Pour reprendre, relance python -m smm dans le terminal.")
     if remove_session:
-        reply = ("🗑 Le compagnon s’arrête pour retirer le compte local.\n"
+        reply = ("🗑 Le compagnon s’arrête pour supprimer la session Telegram de cet appareil.\n"
                  "Attends la confirmation dans le terminal, puis relance python -m smm pour te connecter.")
     try:
         await _send_companion_payload(runtime.CLIENT, controller, SMM_OFFLINE_PREFIX)

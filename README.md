@@ -175,7 +175,10 @@ Touche **🔑 Renouveler**, sélectionne l’abonnement et envoie le nouveau PIN
 
 **🤖 Automatisation SMM** regroupe **▶ Commencer l’automatisation**, **🔢 Tâches par compte** et **📈 Mes statistiques**.
 
-Dans **🔐 Authentification**, **🔌 Arrêter la connexion locale** conserve la session Telegram. Pour la supprimer de cet appareil, choisis **🗑 Retirer mon compte local** et confirme. Attends la confirmation dans le terminal avant de relancer `python -m smm`.
+Quand ton compagnon est connecté, deux boutons apparaissent sous **🆔 Mon ID** dans le clavier principal.
+
+- **🔌 Déconnecter Telegram (session conservée)** arrête le programme SMM et conserve ta session sur cet appareil. Relance `python -m smm` dans le terminal pour reprendre.
+- **🗑 Supprimer ma session Telegram** arrête SMM et efface la session de cet appareil si tu touches **🗑 Confirmer le retrait** dans les deux minutes. Tu peux aussi choisir **‹ Annuler**. Ton compte Telegram, tes conversations et tes profils Instagram restent intacts. Attends la confirmation dans le terminal avant de relancer `python -m smm` et de saisir ton numéro et ton code Telegram.
 
 ## Automatisation Instagram
 
