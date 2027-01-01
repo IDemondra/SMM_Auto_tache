@@ -26,11 +26,12 @@ _MOBILE_EDITOR = (
     '[contenteditable="plaintext-only"]):is('
     + ", ".join(f'[{attr}^="{hint}" i]'
                 for attr in ("aria-label", "placeholder", "aria-placeholder", "data-placeholder")
-                for hint in ("Add a comment", "Ajouter un commentaire", "Comment as ", "Commenter en tant que "))
+                for hint in ("Add a comment", "Ajouter un commentaire", "Comment as ", "Commenter en tant que ",
+                             "Commentaire", "Comment"))
     + "):visible"
 )
 _OPEN_COMMENTS = re.compile(
-    r"^(?:comments?|commenter|commentaires?|add a comment|ajouter un commentaire)"
+    r"^(?:[\d.,\s]+[kmb]?\s+)?(?:comments?|commenter|commentaires?|add a comment|ajouter un commentaire)"
     r"(?:\s*[\d.,\s]+[kmb]?|…|\.\.\.)?$", re.I)
 _VIEW_COMMENTS = re.compile(
     r"^(?:view (?:all )?(?:[\d.,\s]+ )?comments|(?:voir|afficher) (?:tous )?les (?:[\d.,\s]+ )?commentaires)$", re.I)
@@ -133,19 +134,29 @@ def _reserve(db, profile: str, media: str, url: str) -> bool:
         return inserted.rowcount == 1
 
 
-async def _open_mobile_comments(page, target, media: str) -> None:
+async def _open_mobile_comments(page, target, media: str, mobile: bool = False) -> None:
     """Le volet peut se refermer au rechargement de la publication."""
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+
     button = page.get_by_role("button", name=_OPEN_COMMENTS)
     more = page.get_by_role("link", name=_OPEN_COMMENTS).or_(
         page.get_by_role("link", name=_VIEW_COMMENTS)).or_(page.get_by_role("button", name=_VIEW_COMMENTS))
-    await target.or_(button).or_(more).first.wait_for(state="visible", timeout=8000)
+    # Sur mobile réel (Termux lent), l'ouverture du volet ou la page /comments/ dépassent souvent 8 s.
+    await target.or_(button).or_(more).first.wait_for(
+        state="visible", timeout=30000 if mobile else 8000)
     if await target.count():
         return
-    opener = button if await button.count() else more
-    href = await opener.get_attribute("href", timeout=3000)
+    opener = (button if await button.count() else more).first
+    href = await opener.get_attribute("href", timeout=8000 if mobile else 3000)
     if href and post_id(urljoin(page.url, href), allow_comments=True) != media:
         raise RuntimeError("Ouverture des commentaires annulée.")
-    await opener.click(timeout=5000)
+    await opener.click(timeout=10000 if mobile else 5000)
+    if href:
+        # Le lien charge la page /comments/ : laisser la navigation se terminer avant l'éditeur.
+        try:
+            await page.wait_for_load_state("domcontentloaded", timeout=15000 if mobile else 5000)
+        except PlaywrightTimeout:
+            pass
 
 
 async def publish(page, url: str, text: str, *, db, profile: str, allowed, mobile: bool = False) -> None:
@@ -166,13 +177,13 @@ async def publish(page, url: str, text: str, *, db, profile: str, allowed, mobil
         page.locator(":visible:not(form *, [contenteditable], [contenteditable] *)"))
     try:
         if mobile:
-            await _open_mobile_comments(page, editor, media)
-        await editor.wait_for(state="visible", timeout=8000)
+            await _open_mobile_comments(page, editor, media, mobile)
+        await editor.wait_for(state="visible", timeout=30000 if mobile else 8000)
         if not allowed() or not on_post():
             raise RuntimeError("Publication du commentaire annulée.")
         if await visible_comment.count():
             raise RuntimeError("Ce commentaire est déjà visible sur la publication.")
-        await editor.fill(text, timeout=5000)
+        await editor.fill(text, timeout=15000 if mobile else 5000)
     except PlaywrightTimeout as error:
         raise CommentUnavailable("Zone de commentaire indisponible.") from error
     except PlaywrightError as error:
@@ -185,7 +196,7 @@ async def publish(page, url: str, text: str, *, db, profile: str, allowed, mobil
                               "self::main or self::article)][.//button or .//*[@role='button']][1]")
     publish_button = form.get_by_role("button", name=_PUBLISH)
     try:
-        await publish_button.wait_for(state="visible", timeout=5000)
+        await publish_button.wait_for(state="visible", timeout=15000 if mobile else 5000)
     except PlaywrightTimeout as error:
         raise CommentUnavailable("Bouton Publier introuvable.") from error
     except PlaywrightError as error:
@@ -200,7 +211,7 @@ async def publish(page, url: str, text: str, *, db, profile: str, allowed, mobil
         await visible_comment.first.wait_for(state="visible", timeout=10000)
         await page.reload(wait_until="domcontentloaded", timeout=15000)
         if mobile and on_post():
-            await _open_mobile_comments(page, editor.or_(visible_comment), media)
+            await _open_mobile_comments(page, editor.or_(visible_comment), media, mobile)
         await visible_comment.first.wait_for(state="visible", timeout=10000)
     except PlaywrightError as error:
         raise CommentUnconfirmed("Commentaire non confirmé après le clic.") from error
