@@ -5,7 +5,7 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 
 _ACTION = re.compile(
@@ -21,6 +21,19 @@ _EDITOR = (
     '[aria-label^="Add a comment" i], [placeholder^="Add a comment" i], '
     '[aria-label^="Ajouter un commentaire" i], [placeholder^="Ajouter un commentaire" i]):visible'
 )
+_MOBILE_EDITOR = (
+    ':is(textarea, input[type="text"], input:not([type]), [contenteditable="true"], '
+    '[contenteditable="plaintext-only"]):is('
+    + ", ".join(f'[{attr}^="{hint}" i]'
+                for attr in ("aria-label", "placeholder", "aria-placeholder", "data-placeholder")
+                for hint in ("Add a comment", "Ajouter un commentaire", "Comment as ", "Commenter en tant que "))
+    + "):visible"
+)
+_OPEN_COMMENTS = re.compile(
+    r"^(?:comments?|commenter|commentaires?|add a comment|ajouter un commentaire)"
+    r"(?:\s*[\d.,\s]+[kmb]?|…|\.\.\.)?$", re.I)
+_VIEW_COMMENTS = re.compile(
+    r"^(?:view (?:all )?(?:[\d.,\s]+ )?comments|(?:voir|afficher) (?:tous )?les (?:[\d.,\s]+ )?commentaires)$", re.I)
 _PUBLISH = re.compile(r"^(post|publier)$", re.I)
 
 
@@ -40,7 +53,7 @@ def is_task(text: str) -> bool:
     return bool(_ACTION.search(text))
 
 
-def post_id(url: str) -> str | None:
+def post_id(url: str, *, allow_comments: bool = False) -> str | None:
     """Identifiant commun aux liens d’une même publication, sans les paramètres de suivi."""
     try:
         parsed = urlsplit(url)
@@ -50,8 +63,8 @@ def post_id(url: str) -> str | None:
             return None
     except ValueError:
         return None
-    match = re.fullmatch(r"/(?:p|reel|tv)/([A-Za-z0-9_-]+)/?", parsed.path)
-    return match.group(1) if match else None
+    match = re.fullmatch(r"/(?:p|reel|tv)/([A-Za-z0-9_-]+)(/comments)?/?", parsed.path)
+    return match[1] if match and (allow_comments or not match[2]) else None
 
 
 def _valid_text(text: str) -> str | None:
@@ -120,19 +133,43 @@ def _reserve(db, profile: str, media: str, url: str) -> bool:
         return inserted.rowcount == 1
 
 
-async def publish(page, url: str, text: str, *, db, profile: str, allowed) -> None:
+async def _open_mobile_comments(page, target, media: str) -> None:
+    """Le volet peut se refermer au rechargement de la publication."""
+    button = page.get_by_role("button", name=_OPEN_COMMENTS)
+    more = page.get_by_role("link", name=_OPEN_COMMENTS).or_(
+        page.get_by_role("link", name=_VIEW_COMMENTS)).or_(page.get_by_role("button", name=_VIEW_COMMENTS))
+    await target.or_(button).or_(more).first.wait_for(state="visible", timeout=8000)
+    if await target.count():
+        return
+    opener = button if await button.count() else more
+    href = await opener.get_attribute("href", timeout=3000)
+    if href and post_id(urljoin(page.url, href), allow_comments=True) != media:
+        raise RuntimeError("Ouverture des commentaires annulée.")
+    await opener.click(timeout=5000)
+
+
+async def publish(page, url: str, text: str, *, db, profile: str, allowed, mobile: bool = False) -> None:
     """Soumet une fois et confirme la présence du commentaire après rechargement."""
     from playwright.async_api import Error as PlaywrightError
     from playwright.async_api import TimeoutError as PlaywrightTimeout
 
     media = post_id(url)
-    if not media or post_id(page.url) != media or not _valid_text(text):
+
+    def on_post() -> bool:
+        return post_id(page.url, allow_comments=mobile) == media
+
+    if not media or not on_post() or not _valid_text(text):
         raise RuntimeError("La publication Instagram ou le texte du commentaire est introuvable.")
 
-    editor = page.locator(_EDITOR)
-    visible_comment = page.get_by_text(text, exact=True).and_(page.locator(":visible:not(form *)"))
+    editor = page.locator(_MOBILE_EDITOR if mobile else _EDITOR)
+    visible_comment = page.get_by_text(text, exact=True).and_(
+        page.locator(":visible:not(form *, [contenteditable], [contenteditable] *)"))
     try:
+        if mobile:
+            await _open_mobile_comments(page, editor, media)
         await editor.wait_for(state="visible", timeout=8000)
+        if not allowed() or not on_post():
+            raise RuntimeError("Publication du commentaire annulée.")
         if await visible_comment.count():
             raise RuntimeError("Ce commentaire est déjà visible sur la publication.")
         await editor.fill(text, timeout=5000)
@@ -141,7 +178,12 @@ async def publish(page, url: str, text: str, *, db, profile: str, allowed) -> No
     except PlaywrightError as error:
         raise RuntimeError("La zone de commentaire Instagram est inaccessible ou ambiguë.") from error
 
-    publish_button = editor.locator("xpath=ancestor::form[1]").get_by_role("button", name=_PUBLISH)
+    form = editor.locator("xpath=ancestor::form[1]")
+    if mobile and not await form.count():
+        # Hors formulaire, rester dans le bloc de saisie voisin de l'éditeur.
+        form = editor.locator("xpath=ancestor::*[position() <= 4 and not(self::html or self::body or "
+                              "self::main or self::article)][.//button or .//*[@role='button']][1]")
+    publish_button = form.get_by_role("button", name=_PUBLISH)
     try:
         await publish_button.wait_for(state="visible", timeout=5000)
     except PlaywrightTimeout as error:
@@ -149,7 +191,7 @@ async def publish(page, url: str, text: str, *, db, profile: str, allowed) -> No
     except PlaywrightError as error:
         raise RuntimeError("Le bouton de publication du commentaire est introuvable ou ambigu.") from error
 
-    if not allowed() or post_id(page.url) != media:
+    if not allowed() or not on_post():
         raise RuntimeError("Publication du commentaire annulée.")
     if not _reserve(db, profile, media, url):
         raise RuntimeError("Un commentaire a déjà été tenté sur cette publication avec ce profil.")
@@ -157,8 +199,10 @@ async def publish(page, url: str, text: str, *, db, profile: str, allowed) -> No
         await publish_button.click(timeout=5000)
         await visible_comment.first.wait_for(state="visible", timeout=10000)
         await page.reload(wait_until="domcontentloaded", timeout=15000)
+        if mobile and on_post():
+            await _open_mobile_comments(page, editor.or_(visible_comment), media)
         await visible_comment.first.wait_for(state="visible", timeout=10000)
     except PlaywrightError as error:
         raise CommentUnconfirmed("Commentaire non confirmé après le clic.") from error
-    if post_id(page.url) != media:
+    if not on_post():
         raise CommentUnconfirmed("Impossible de confirmer le commentaire sur la publication d’origine.")

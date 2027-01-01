@@ -235,7 +235,7 @@ Si SMM Kingdom attribue à nouveau une tâche, le compagnon vérifie l’état a
 
 Après chaque validation, la console affiche une confirmation courte pour le Like, le Follow, le commentaire ou la Story. Seul un Follow réussi nécessite une capture. Le compagnon l’envoie à SMM Kingdom et attend son accusé avant d’envoyer **✅Completed**.
 
-Les captures sont enregistrées dans `data/screenshots/` en JPEG, avec une qualité de 75 %. Après confirmation de la preuve par SMM Kingdom et envoi de **✅Completed**, seule la capture de cet abonnement est supprimée. Les preuves non confirmées et les captures de diagnostic restent sur l’appareil.
+Les captures sont enregistrées en JPEG dans `data/screenshots/`. En vue mobile (automatique sous Termux), les preuves Follow utilisent une qualité de 50 sur 100 et un pixel par pixel CSS pour réduire le volume envoyé. Les captures sur PC en vue bureau et les captures de diagnostic gardent une qualité de 75 sur 100. Après confirmation de la preuve par SMM Kingdom et envoi de **✅Completed**, seule la capture de cet abonnement est supprimée. Les preuves non confirmées et les captures de diagnostic restent sur l’appareil.
 
 Si la capture échoue ou disparaît avant l’envoi, le compagnon vérifie à nouveau l’abonnement et tente une nouvelle capture. Après une interruption, il peut retrouver le Follow en attente dans les messages récents grâce au compte, au lien et au message enregistrés localement. Il ne renvoie pas automatiquement une preuve dont l’envoi est incertain.
 
@@ -243,6 +243,6 @@ Si une image masque la dernière tâche, le compagnon consulte les messages pré
 
 Une tâche entre dans le bilan quand sa validation a été envoyée. Le compagnon attend la prochaine tâche du distributeur. Le reçu de crédit ne déclenche aucune tâche.
 
-Pour les commentaires, le compagnon reprend le texte fourni par SMM Kingdom. Il vérifie que le commentaire est visible après rechargement avant de le valider auprès du distributeur et garde une trace de la tentative par publication et profil. Il ne prend pas de capture de commentaire. Si le texte est ambigu ou que la publication reste incertaine après le clic, le compagnon passe à la tâche suivante.
+Pour les commentaires, le compagnon reprend le texte fourni par SMM Kingdom. En vue mobile, il ouvre au besoin le volet des commentaires de la publication. Il vérifie que le commentaire est visible après rechargement, en rouvrant le volet si nécessaire, et garde une trace de la tentative par publication et profil. Il ne prend pas de capture de commentaire. Si le texte est ambigu ou que la publication reste incertaine après le clic, le compagnon passe à la tâche suivante.
 
 Le compagnon démarre en mode réel. Pour repasser en lecture seule (détection et rapports, aucune exécution), pose `SMM_DRY_RUN=true` dans `data/.env` (ou `smm/data/.env` depuis son dossier parent) avant de le lancer. Garde privés les fichiers de `data/` et les profils navigateur dans `sessions/`.

@@ -48,13 +48,15 @@ def _is_termux() -> bool:
     return Path(termux_root).exists() or termux_root in sys.executable or termux_root in sys.prefix
 
 
+def _mobile_mode(cfg: dict) -> bool:
+    return _is_termux() if cfg.get("mobile") is None else bool(cfg["mobile"])
+
+
 def _context_kw(cfg: dict, *, headless: bool = True) -> dict:
     """La page visible sous Termux suit la surface réelle de Chromium."""
-    termux = _is_termux()
-    native = termux and not headless
-    mobile = termux if cfg.get("mobile") is None else bool(cfg["mobile"])
+    native = not headless and _is_termux()
     options = {"no_viewport": True} if native else {}
-    if mobile:
+    if _mobile_mode(cfg):
         options.update(
             has_touch=True,
             user_agent=("Mozilla/5.0 (Linux; Android 13; Pixel 7 Build/TQ3A.230901.001) "

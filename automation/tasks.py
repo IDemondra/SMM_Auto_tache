@@ -19,6 +19,7 @@ from .actions import (
     _view_story,
     _wait_for_action,
 )
+from .chromium import _mobile_mode
 from .links import _FOLLOWED, _REQUESTED, URL_RE, _matches_domain, classify, parse_instruction, web_host
 from .login import _submit_login
 from .profiles import InstagramSessionChallenge, check_instagram_page, login_profile_for, profile_key, screenshot_prefix
@@ -159,7 +160,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         return
                 elif comment_text is not None:
                     await comments.publish(page, task["url"], comment_text, db=comment_db,
-                                           profile=profile_key(prof), allowed=task["comment_allowed"])
+                                           profile=profile_key(prof), allowed=task["comment_allowed"],
+                                           mobile=_mobile_mode(cfg))
                     task["comment_confirmed"] = True
                 elif story:
                     await _view_story(page, story, check_access)
@@ -211,7 +213,9 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         screenshots.mkdir(exist_ok=True)
                         prefix = screenshot_prefix(prof) if instagram else ""
                         shot = screenshots / f"{prefix}{int(time.time())}_{os.urandom(8).hex()}.jpg"
-                        await page.screenshot(path=str(shot), type="jpeg", quality=75, timeout=5000)
+                        mobile_proof = completed and instagram and action == "follow" and _mobile_mode(cfg)
+                        options = {"quality": 50, "scale": "css"} if mobile_proof else {"quality": 75}
+                        await page.screenshot(path=str(shot), type="jpeg", timeout=5000, **options)
                         task["screenshot"] = str(shot)
                     except Exception as e:
                         runtime.log.warning("Capture impossible (%s)", type(e).__name__)
