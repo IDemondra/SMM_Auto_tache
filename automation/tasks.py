@@ -210,13 +210,20 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     or (not series and action != "like" and cfg.get("screenshot_on_success", True)))
                 if page is not None and action != "comment" and comment_text is None and capture:
                     try:
-                        screenshots.mkdir(exist_ok=True)
-                        prefix = screenshot_prefix(prof) if instagram else ""
-                        shot = screenshots / f"{prefix}{int(time.time())}_{os.urandom(8).hex()}.jpg"
-                        mobile_proof = completed and instagram and action == "follow" and _mobile_mode(cfg)
-                        options = {"quality": 50, "scale": "css"} if mobile_proof else {"quality": 75}
-                        await page.screenshot(path=str(shot), type="jpeg", timeout=5000, **options)
-                        task["screenshot"] = str(shot)
+                        if action == "follow" and completed and instagram and target and not verify_follow:
+                            # Le bouton peut revenir à « Follow » entre la confirmation du clic et la capture.
+                            _, label = await runtime._action_button(
+                                page, ["Follow", "Suivre", *_FOLLOWED, *_REQUESTED], profile_username=target)
+                            if label not in (*_FOLLOWED, *_REQUESTED):
+                                task["skip_reason"] = "Abonnement non confirmé sur le profil demandé."
+                        if not task.get("skip_reason"):
+                            screenshots.mkdir(exist_ok=True)
+                            prefix = screenshot_prefix(prof) if instagram else ""
+                            shot = screenshots / f"{prefix}{int(time.time())}_{os.urandom(8).hex()}.jpg"
+                            mobile_proof = completed and instagram and action == "follow" and _mobile_mode(cfg)
+                            options = {"quality": 50, "scale": "css"} if mobile_proof else {"quality": 75}
+                            await page.screenshot(path=str(shot), type="jpeg", timeout=5000, **options)
+                            task["screenshot"] = str(shot)
                     except Exception as e:
                         runtime.log.warning("Capture impossible (%s)", type(e).__name__)
                 if completed and not visit_only and not keep:
