@@ -173,7 +173,9 @@ Le compagnon attend l’accord de DemondraBot avant d’écouter les tâches. Il
 
 Touche **🔑 Renouveler**, sélectionne l’abonnement et envoie le nouveau PIN en privé. Les 30 jours s’ajoutent au temps restant. Si ton accès expire ou est retiré, le compagnon s’arrête et ta session Telegram reste sur ton appareil. Pour revenir, touche **🔑 Demander un PIN**. **🆔 Mon ID** affiche l’identifiant à communiquer à l’administrateur. Les commandes `/start`, `/id`, `/code` et `/statut` restent disponibles.
 
-Dans **🤖 Automatisation SMM**, tu peux consulter tes statistiques. **Arrêter la connexion locale** conserve la session Telegram. Pour la supprimer, choisis **Retirer mon compte local** et confirme. Attends la confirmation dans le terminal avant de relancer `python -m smm`.
+**🤖 Automatisation SMM** regroupe **▶ Commencer l’automatisation**, **🔢 Tâches par compte** et **📈 Mes statistiques**.
+
+Dans **🔐 Authentification**, **🔌 Arrêter la connexion locale** conserve la session Telegram. Pour la supprimer de cet appareil, choisis **🗑 Retirer mon compte local** et confirme. Attends la confirmation dans le terminal avant de relancer `python -m smm`.
 
 ## Automatisation Instagram
 
@@ -218,13 +220,15 @@ Les pauses SMM Kingdom restent enregistrées après redémarrage. Si la réponse
 
 Ouvre **🤖 Automatisation SMM → Commencer l’automatisation**. Indique un nombre de 1 à 10 000 ou `0` pour une série sans limite. Dès que tu envoies ce nombre, la série démarre en mode **Tout** et prend en charge les likes, les follows, les commentaires et les stories. Pendant la série, **⏹ Stop** remplace **🤖 Automatisation SMM**. La tâche en cours peut se terminer avant le bilan.
 
-Le bilan affiche le total de la série, puis le nombre de tâches validées par pseudo sur l’ensemble des tours. Chaque compte a son détail de commentaires, likes et follows. Les stories apparaissent si le compte en a validé.
+Le compagnon regroupe les réussites dans le bilan final. Il affiche le total de la série, puis le détail par pseudo sur l’ensemble des tours. Les stories apparaissent si le compte en a validé. Les alertes et demandes d’intervention restent actives.
 
 Si une tâche échoue, le compagnon clique sur **Skip** quand il peut identifier un seul bouton. Si le bouton manque, si le clic échoue ou si SMM Kingdom ne répond plus, le compagnon passe aux autres tâches ou revient au menu. Il respecte les délais imposés par Telegram. Une tâche ignorée ne compte pas dans l’objectif.
 
 Le compagnon ignore notamment les liens ambigus, les pages indisponibles, les boutons introuvables et les actions sans confirmation. Pour une **Story**, il avance jusqu’à la fermeture du lecteur avant de valider. Si Instagram redemande une connexion, vérifie le compte dans **🔐 Authentification** avant de réessayer.
 
-Si SMM Kingdom attribue à nouveau une tâche, le compagnon vérifie l’état affiché par Instagram pour le compte sélectionné. Un **Like** déjà présent est validé sans recliquer sur le cœur. Pour **Follow the profile**, si Instagram affiche déjà **Abonné(e)** ou **Following**, le compagnon prend une nouvelle capture du profil sans modifier l’abonnement. Il envoie cette preuve même si les captures de réussite ordinaires sont désactivées, puis attend l’accusé de SMM Kingdom avant d’envoyer **✅Completed**. Une demande d’abonnement en attente ne suffit pas.
+Si SMM Kingdom attribue à nouveau une tâche, le compagnon vérifie l’état affiché par Instagram pour le compte sélectionné. Un **Like** déjà présent est validé sans recliquer sur le cœur. Pour **Follow the profile**, si Instagram affiche déjà **Abonné(e)** ou **Following**, le compagnon prend une nouvelle capture du profil sans modifier l’abonnement. Une demande d’abonnement en attente ne suffit pas.
+
+Pendant une série, seul un Follow réussi nécessite une capture. Le compagnon l’envoie directement à SMM Kingdom et attend son accusé avant d’envoyer **✅Completed**. Ces étapes restent silencieuses dans le chat de commande.
 
 Les captures sont enregistrées dans `data/screenshots/` en JPEG, avec une qualité de 75 %. Après confirmation de la preuve par SMM Kingdom et envoi de **✅Completed**, seule la capture de cet abonnement est supprimée. Les preuves non confirmées et les captures de diagnostic restent sur l’appareil.
 

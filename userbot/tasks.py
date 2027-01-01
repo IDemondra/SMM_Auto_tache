@@ -120,7 +120,6 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
             await notify(f"⚠️ [SMM] Impossible de confirmer la validation. Cette tâche ne compte pas.\n{url}", photo=shot)
             return "failed"
     if follow:
-        await runtime.report_owner(f"⏳ [SMM] Abonnement effectué. J’attends que SMM Kingdom demande la capture.\n{url}", photo=shot)
         return "proof"
     if index is None:
         message = ("Commentaire publié, mais le bouton de validation est introuvable." if action == "comment"
@@ -130,8 +129,6 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
     # Le commentaire peut avoir son clavier dans un second message.
     _mark_validated((runtime.DISTRIBUTOR_ID, task_id if task_id is not None else msg.id, url), action)
     _count_executed_task(action, username)
-    if action != "comment":
-        await runtime.report_owner(f"✅ [SMM] {action} effectué\n{url}\nValidation envoyée au distributeur.", photo=shot)
     return "next"
 
 

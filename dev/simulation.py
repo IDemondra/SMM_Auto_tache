@@ -127,12 +127,13 @@ async def simulate():
 
     # Mode auto : exécution via le moteur + clic du bouton de validation
     smm.DRY_RUN = False
+    reports.clear()
     msg2 = FakeMsg(3, "Like this reel https://www.instagram.com/reel/abc/",
                    buttons=[[SimpleNamespace(text="✅ Done", url=None, data=b"x")]])
     await smm.on_message(msg2)
     assert len(executed) == 1 and executed[0]["instruction"] == "like", executed
     assert msg2.clicked == [0], msg2.clicked
-    assert any("SMM] like effectué" in t for t, _ in reports), reports
+    assert not reports, reports
     # Règle SMM : un Like ne requiert PAS de capture-preuve chez le distributeur
     assert not smm.PENDING_PROOF and smm.CLIENT.files == []
     print("[OK] mode auto Like : exécution + validation, aucune capture conservée/envoyée")
@@ -151,7 +152,7 @@ async def simulate():
     await smm.on_message(msg3)
     assert msg3.clicked == [0], msg3.clicked
     assert smm.CLIENT.files == [(424242, "preuve.png")], smm.CLIENT.files
-    assert any("Capture envoyée" in t for t, _ in reports), reports
+    assert not reports, reports
     print("[OK] preuve Follow demandée : bouton upload cliqué puis capture envoyée au distributeur")
 
     # Test-click : envoyer « Tasks » comme un clic réel et lire la réponse

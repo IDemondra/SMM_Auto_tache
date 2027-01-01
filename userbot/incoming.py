@@ -105,7 +105,6 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
                     _count_executed_task("follow", pending.username)
                 pending.confirmed = True
                 pending.cleanup()
-                await runtime.report_owner(f"✅ Abonnement confirmé auprès de SMM Kingdom.\n{key[2]}")
                 return
     if runtime.STOP_REQUESTED:
         return  # preuve/Complet ci-dessus : fin d'une tâche déjà exécutée, toujours traités

@@ -200,11 +200,11 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     raise
                 task["skip_reason"] = str(error)
             finally:
-                # La preuve du Follow est obligatoire, même si les captures de confort sont désactivées.
+                # En série, seul le Follow exige une preuve de réussite.
                 # Ne jamais transmettre une page de sécurité ou de connexion Instagram.
                 capture = (completed or capture_allowed) and not task.get("skip_reason") and (
                     not completed or (series and action == "follow")
-                    or (action != "like" and cfg.get("screenshot_on_success", True)))
+                    or (not series and action != "like" and cfg.get("screenshot_on_success", True)))
                 if page is not None and action != "comment" and comment_text is None and capture:
                     try:
                         screenshots.mkdir(exist_ok=True)

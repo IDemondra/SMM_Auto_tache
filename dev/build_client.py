@@ -18,7 +18,6 @@ FILES = {
     "smm/access.py": "access.py",
     "smm/comments.py": "comments.py",
     "smm/messages.py": "messages.py",
-    "smm/miniapp/index.html": "miniapp/index.html",
     "smm/.env.example": ".env.example",
     "smm/config.example.json": "config.example.json",
 }

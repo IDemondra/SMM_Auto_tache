@@ -144,5 +144,4 @@ async def _send_proof(msg, *, key=None) -> bool | str:
         runtime.log.warning("Preuve non transmise (%s)", type(error).__name__)
         await runtime.report_owner(f"⚠️ Échec de l’envoi de la capture au distributeur.\n{key[2]}")
         return False
-    await runtime.report_owner(f"📸 Capture envoyée au distributeur pour validation.\n{key[2]}")
     return True
