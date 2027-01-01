@@ -231,7 +231,7 @@ Le compagnon ignore notamment les liens ambigus, les pages indisponibles, les bo
 
 Si SMM Kingdom attribue à nouveau une tâche, le compagnon vérifie l’état affiché par Instagram pour le compte sélectionné. Un **Like** déjà présent est validé sans recliquer sur le cœur. Pour **Follow the profile**, si Instagram affiche déjà **Abonné(e)** ou **Following**, le compagnon prend une nouvelle capture du profil sans modifier l’abonnement. Une demande d’abonnement en attente ne suffit pas.
 
-Après chaque validation, le compagnon envoie une confirmation courte dans Telegram pour le Like, le Follow, le commentaire ou la Story. Seul un Follow réussi nécessite une capture. Le compagnon l’envoie à SMM Kingdom et attend son accusé avant d’envoyer **✅Completed**.
+Après chaque validation, la console affiche une confirmation courte pour le Like, le Follow, le commentaire ou la Story. Seul un Follow réussi nécessite une capture. Le compagnon l’envoie à SMM Kingdom et attend son accusé avant d’envoyer **✅Completed**.
 
 Les captures sont enregistrées dans `data/screenshots/` en JPEG, avec une qualité de 75 %. Après confirmation de la preuve par SMM Kingdom et envoi de **✅Completed**, seule la capture de cet abonnement est supprimée. Les preuves non confirmées et les captures de diagnostic restent sur l’appareil.
 

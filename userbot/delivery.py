@@ -33,14 +33,7 @@ async def _report_task_completed(action: str) -> None:
     text = task_success_message(action)
     if not text:
         return
-    if (runtime.CONTROLLER_ID and runtime.CLIENT is not None
-            and not (runtime.CFG.get("_report_token") and runtime.CFG.get("_report_chat_id"))):
-        try:
-            await runtime._send_controller_notice(runtime.CLIENT, runtime.CONTROLLER_ID, text)
-            return
-        except Exception as error:
-            runtime.log.warning("Confirmation de tâche non envoyée (%s)", type(error).__name__)
-    await report_owner(text)
+    runtime.log.info("%s", text)
 
 
 def _button_index(msg, allowed) -> int | None:
