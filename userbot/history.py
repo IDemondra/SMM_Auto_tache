@@ -7,6 +7,7 @@ from .. import automation, comments
 from .. import userbot as runtime
 from .delivery import _note_flood_wait, _require_access
 from .guards import _process_flagged
+from .parsing import extract_task_urls
 
 
 def _note_poll_duration(elapsed: float) -> None:
@@ -74,21 +75,30 @@ async def guarded_history(client, entity, limit, *, after=None):
     return [msg for msg in messages if msg.id > cutoff] if cutoff else messages
 
 
-async def send_and_wait(client, entity, text: str, timeout: float = 20, interval: float = 2) -> list:
-    """Envoie un texte (= clic sur un bouton de réponse) et attend la réponse."""
+def tasks_after(messages, after: int) -> list:
+    """Extraire les nouvelles propositions de l’historique, de la plus ancienne à la plus récente."""
+    return [msg for msg in reversed(messages) if msg.id > after and not getattr(msg, "out", False)
+            and extract_task_urls(msg)]
+
+
+async def send_and_wait(client, entity, text: str, timeout: float = 20, interval: float = 2,
+                        after_task: int | None = None) -> list:
+    """Avant une relance du menu, donner priorité aux tâches arrivées depuis la dernière lecture."""
     _require_access()
     if runtime.DRY_RUN:
         raise RuntimeError("Envoi bloqué en lecture seule.")
     if runtime.RUN_ACTIVE and runtime.STOP_REQUESTED:
         return []
     cutoff = runtime.GUARD.resume_after
-    msgs = await guarded_history(client, entity, 1)
+    msgs = await guarded_history(client, entity, 12 if after_task is not None else 1)
     if (runtime.GUARD.paused or runtime.GUARD.resume_after != cutoff
             or text.strip().lstrip("@").casefold() in runtime.FLAGGED_ACCOUNTS):
         return []
     _require_access()
     if runtime.RUN_ACTIVE and runtime.STOP_REQUESTED:
         return []
+    if after_task is not None and (pending := tasks_after(msgs, after_task)):
+        return pending
     before = msgs[0].id if msgs else runtime.GUARD.resume_after
     await asyncio.wait_for(client.send_message(entity, text), timeout=automation.task_timeout(runtime.CFG))
     deadline = runtime.time.monotonic() + timeout
@@ -108,6 +118,7 @@ async def send_and_wait(client, entity, text: str, timeout: float = 20, interval
     return []
 
 
-async def test_click(client, entity, timeout: float = 20, interval: float = 2) -> list:
+async def test_click(client, entity, timeout: float = 20, interval: float = 2,
+                     after_task: int | None = None) -> list:
     """Test réel du clic SMM : envoyer « 📝Tasks📝 » (= toucher le bouton du bas)."""
-    return await runtime.send_and_wait(client, entity, "📝Tasks📝", timeout, interval)
+    return await runtime.send_and_wait(client, entity, "📝Tasks📝", timeout, interval, after_task)

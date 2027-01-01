@@ -41,6 +41,20 @@ def _instagram_target(url: str, action: str) -> str | None:
     return None
 
 
+_FOLLOW_LABELS = ["Follow", "Suivre", *_FOLLOWED, *_REQUESTED]
+
+
+async def _verify_follow_proof(page, task: dict, cfg: dict, prof: dict) -> bool:
+    target = _instagram_target(task["url"], "follow")
+    if target:
+        button, label = await runtime._action_button(page, _FOLLOW_LABELS, profile_username=target)
+        if (button is not None and label in _FOLLOWED and _instagram_target(page.url, "follow") == target
+                and login_profile_for(page.url, cfg, account=task.get("account")) is prof):
+            return True
+    task["skip_reason"] = "Abonnement non confirmé sur le profil demandé."
+    return False
+
+
 async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                        proxy: str | None = None, route_handler=None, comment_db: Path | None = None,
                        browser: runtime.TaskBrowser | None = None) -> None:
@@ -150,14 +164,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 if not visit_only:
                     await runtime._dismiss_interstitial(page)
                 if verify_follow:
-                    # Relever l’état sans rejouer le clic, même si le bouton Suivre est réapparu.
-                    labels = ["Follow", "Suivre", *_FOLLOWED, *_REQUESTED]
-                    await runtime._wait_profile_button(page, labels, target)
-                    button, label = await runtime._action_button(page, labels, profile_username=target)
-                    if (button is None or label not in _FOLLOWED or _instagram_target(page.url, action) != target
-                            or login_profile_for(page.url, cfg, account=account) is not prof):
-                        task["skip_reason"] = "Abonnement non confirmé sur le profil demandé."
-                        return
+                    # Attendre le bouton sans rejouer le clic. La capture vérifie l’abonnement.
+                    await runtime._wait_profile_button(page, _FOLLOW_LABELS, target)
                 elif comment_text is not None:
                     await comments.publish(page, task["url"], comment_text, db=comment_db,
                                            profile=profile_key(prof), allowed=task["comment_allowed"],
@@ -210,20 +218,19 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     or (not series and action != "like" and cfg.get("screenshot_on_success", True)))
                 if page is not None and action != "comment" and comment_text is None and capture:
                     try:
-                        if action == "follow" and completed and instagram and target and not verify_follow:
-                            # Le bouton peut revenir à « Follow » entre la confirmation du clic et la capture.
-                            _, label = await runtime._action_button(
-                                page, ["Follow", "Suivre", *_FOLLOWED, *_REQUESTED], profile_username=target)
-                            if label not in (*_FOLLOWED, *_REQUESTED):
-                                task["skip_reason"] = "Abonnement non confirmé sur le profil demandé."
-                        if not task.get("skip_reason"):
+                        # Instagram peut annuler l’abonnement pendant la capture, y compris à la reprise.
+                        proof = completed and series and action == "follow" and not task.get("requested")
+                        if not proof or await _verify_follow_proof(page, task, cfg, prof):
                             screenshots.mkdir(exist_ok=True)
                             prefix = screenshot_prefix(prof) if instagram else ""
                             shot = screenshots / f"{prefix}{int(time.time())}_{os.urandom(8).hex()}.jpg"
                             mobile_proof = completed and instagram and action == "follow" and _mobile_mode(cfg)
                             options = {"quality": 50, "scale": "css"} if mobile_proof else {"quality": 75}
                             await page.screenshot(path=str(shot), type="jpeg", timeout=5000, **options)
-                            task["screenshot"] = str(shot)
+                            if proof and not await _verify_follow_proof(page, task, cfg, prof):
+                                shot.unlink(missing_ok=True)
+                            else:
+                                task["screenshot"] = str(shot)
                     except Exception as e:
                         runtime.log.warning("Capture impossible (%s)", type(e).__name__)
                 if completed and not visit_only and not keep:
