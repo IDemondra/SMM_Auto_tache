@@ -29,6 +29,7 @@ class CompanionAccess:
         self.peer = peer
         self.instance = secrets.token_hex(16)
         self.revoked = asyncio.Event()
+        self.command_ready = asyncio.Event()
         self.deadline = 0.0
 
     @property
@@ -46,9 +47,32 @@ class CompanionAccess:
             return None
         if not results or len(results) != 1:
             return None
-        answer = getattr(getattr(results[0], "result", None), "id", "")
+        result = getattr(results[0], "result", None)
+        answer = getattr(result, "id", "")
         prefix = nonce + ":"
-        return answer[len(prefix):] if isinstance(answer, str) and answer.startswith(prefix) else None
+        if not isinstance(answer, str) or not answer.startswith(prefix):
+            return None
+        status = answer[len(prefix):]
+        if action == "renew" and status == "ok" and getattr(result, "description", None) == "pending":
+            self.command_ready.set()
+        return status
+
+    async def next_command(self) -> str:
+        while True:
+            await self.command_ready.wait()
+            self.command_ready.clear()
+            # Telegram peut prévenir le compagnon avant que le bot ait traité la saisie.
+            for delay in (0, 0.5, 1.5):
+                if delay:
+                    await asyncio.sleep(delay)
+                if not self.active:
+                    break
+                command = await self._check("pull", CHECK_TIMEOUT)
+                if command in (None, "idle"):
+                    continue
+                if self.active and (command == "stop" or command.startswith("start:")):
+                    return command
+                break
 
     async def open(self) -> None:
         started = _clock()

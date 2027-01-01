@@ -14,6 +14,7 @@ from ..access import REVOKED, CompanionAccess
 from ..config import configure_console, load_config
 from ..config.paths import prepare_data
 from ..messages import SMM_ACTIONS, SMM_REVOKED
+from .commands import control_automation
 from .delivery import _console_text
 from .navigation import test_navigation
 from .parsing import _flatten_buttons, extract_task_urls
@@ -165,6 +166,23 @@ async def listen(entity) -> None:
     runtime.STOP_REQUESTED = False
     handlers = set()
 
+    @runtime.CLIENT.on(events.NewMessage(chats=peer, outgoing=True, forwards=False))
+    async def wake_control(event):
+        # La saisie réveille uniquement la lecture. Seule la réponse du bot donne l'ordre.
+        text = (event.raw_text or "").strip()
+        if text in ("⏹ Stop", SMM_ACTIONS["stop"]) or re.fullmatch(r"[0-9]{1,5}", text):
+            access.command_ready.set()
+
+    async def receive_controls():
+        while True:
+            command = await access.next_command()
+            if runtime.SHUTDOWN_TASK is not None:
+                return
+            try:
+                await control_automation(command, peer.id)
+            except Exception as error:
+                runtime.log.warning("Commande non traitée (%s)", type(error).__name__)
+
     @runtime.CLIENT.on(events.NewMessage(chats=peer, from_users=peer, incoming=True, forwards=False))
     async def handle_control(event):
         text = (event.raw_text or "").strip()
@@ -173,6 +191,12 @@ async def listen(entity) -> None:
             return
         if not access.active or runtime.SHUTDOWN_TASK is not None:
             return
+        start_command = "DemondraBot · " + SMM_ACTIONS["start"]
+        if text == start_command or text.startswith(start_command + " : "):
+            try:
+                await event.message.delete()
+            except Exception as error:
+                runtime.log.warning("Commande de démarrage non supprimée (%s)", type(error).__name__)
         handlers.add(asyncio.current_task())
         try:
             await runtime.control(text, peer.id)
@@ -185,6 +209,7 @@ async def listen(entity) -> None:
                 runtime.log.warning("Message-relais Mon statut non supprimé (%s)", type(error).__name__)
 
     session = asyncio.create_task(_run_session(entity, access, handlers))
+    controls = asyncio.create_task(receive_controls())
     monitor = asyncio.create_task(access.watch())
     revoked = asyncio.create_task(access.revoked.wait())
     try:
@@ -200,7 +225,8 @@ async def listen(entity) -> None:
         runtime.RUN_ACTIVE = False
         runtime.ACCESS = None
         access.deadline = 0
-        tasks = [t for t in (monitor, revoked, session, runtime.AUTOMATION_TASK, runtime.AUTH_TASK, *handlers) if t is not None]
+        tasks = [t for t in (monitor, revoked, session, controls, runtime.AUTOMATION_TASK, runtime.AUTH_TASK, *handlers)
+                 if t is not None]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
