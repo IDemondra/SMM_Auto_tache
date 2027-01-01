@@ -10,30 +10,26 @@ from ..messages import SMM_ACCESS_PREFIX, SMM_OFFLINE_PREFIX, SMM_REPORT_PREFIX
 
 
 async def _send_companion_payload(client, controller: int, text: str) -> None:
-    """Protocole compagnon -> bot en arrière-plan (requêtes inline, aucun message dans le chat).
-
-    Repli visible uniquement si le bot ne confirme pas la réception : les anciens bots
-    continuent ainsi de recevoir la synchro et les rapports.
-    """
+    """Réessayer le même fragment en privé si l'accusé de réception se perd."""
     session = secrets.token_hex(6)
     encoded = base64.urlsafe_b64encode(str(text).encode()).decode().rstrip("=")
     pieces = [encoded[start:start + 180] for start in range(0, len(encoded), 180)] or [""]
-    try:
-        for index, piece in enumerate(pieces):
-            query = f"{SMM_ACCESS_PREFIX}x:{session}:{index}:{len(pieces)}:{piece}"
-            if len(query) > 256:
-                raise ValueError("Requête inline trop longue")
-            results = await asyncio.wait_for(
-                client.inline_query(controller, query, entity=controller), timeout=10)
-            answer = getattr(getattr(results[0], "result", None), "id", "") if results else ""
-            if answer != f"{session}:{index}:ok":
-                raise RuntimeError("Accusé de réception du bot absent")
-    except Exception:
-        # Le Markdown de Telethon supprimerait les doubles tirets bas des pseudos dans le JSON.
-        try:
-            await client.send_message(controller, text, parse_mode=None)
-        except TypeError:
-            await client.send_message(controller, text)
+    for index, piece in enumerate(pieces):
+        query = f"{SMM_ACCESS_PREFIX}x:{session}:{index}:{len(pieces)}:{piece}"
+        if len(query) > 256:
+            raise ValueError("Requête inline trop longue")
+        for attempt in range(2):
+            try:
+                results = await asyncio.wait_for(
+                    client.inline_query(controller, query, entity=controller), timeout=10)
+                answer = getattr(getattr(results[0], "result", None), "id", "") if results else ""
+                if answer != f"{session}:{index}:ok":
+                    raise RuntimeError("Accusé de réception du bot absent")
+                break
+            except (OSError, asyncio.TimeoutError, RuntimeError):
+                if attempt:
+                    raise
+                await asyncio.sleep(0.5)
 
 
 async def _send_controller_notice(client, controller: int, text: str) -> None:

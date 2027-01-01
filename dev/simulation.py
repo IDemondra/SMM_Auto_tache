@@ -2,6 +2,7 @@
 """Simulation isolée du userbot SMM : faux messages du distributeur,
 faux client Telegram. Lancer avec python -m smm.dev.simulation."""
 import asyncio
+import base64
 import os
 import shutil
 import subprocess
@@ -31,11 +32,28 @@ class FakeMsg:
 class FakeClient:
     def __init__(self):
         self.sent = []
+        self._parts = {}
         self.files = []
         self.messages = [SimpleNamespace(id=10, text="ancien message", out=False, buttons=[])]
 
     async def get_messages(self, entity, limit=5):
         return list(reversed(self.messages[-limit:]))
+
+    async def inline_query(self, peer, query, *, entity=None):
+        prefix, action, session, index, total, chunk = query.split(":", 5)
+        if (prefix, action) != ("smm1", "x"):
+            raise ValueError("Requête de simulation inconnue")
+        parts = self._parts.setdefault(session, {})
+        parts[int(index)] = chunk
+        if len(parts) == int(total):
+            encoded = "".join(parts[i] for i in range(len(parts)))
+            del self._parts[session]
+            payload = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode()
+            await self.receive_payload(peer, payload)
+        return [SimpleNamespace(result=SimpleNamespace(id=f"{session}:{index}:ok"))]
+
+    async def receive_payload(self, peer, payload):
+        self.sent.append((peer, payload))
 
     async def get_entity(self, target):
         raise RuntimeError("Could not find the input entity (simulation)")
@@ -90,6 +108,7 @@ async def simulate():
     smm.report_owner = fake_report
     smm.execute_task = fake_execute
     smm.CLIENT = FakeClient()
+    smm.CONTROLLER_ID = smm.DEFAULT_CONTROLLER_ID
     smm.ACCESS = SimpleNamespace(active=True)
     smm.DISTRIBUTOR_ID = 424242
     smm.NETWORK = "instagram"
@@ -180,7 +199,7 @@ async def simulate():
     smm.CLIENT = FakeClient()
     smm.PENDING_PROOF = {}
     avant_boucle = len(executed)
-    await smm.control("DemondraBot · " + smm.SMM_ACTIONS["start"] + " : 2", 9052862031)
+    await smm.control("start:2", smm.CONTROLLER_ID)
     await asyncio.wait_for(smm.AUTOMATION_TASK, timeout=15)
     assert len(executed) == avant_boucle + 2, executed
     assert smm.RUN_DONE == 2 and smm.RUN_TARGET == 2 and not smm.RUN_ACTIVE
@@ -200,7 +219,7 @@ async def simulate():
     vrai_connected = smm.connected_accounts
     smm.connected_accounts = lambda: ["instagram.com"]
     avant_deja = len(smm.CLIENT.sent)
-    await smm.control("DemondraBot · 🔐 Connecter Instagram", 9052862031)
+    await smm.control("auth:instagram.com", smm.CONTROLLER_ID)
     smm.connected_accounts = vrai_connected
     deja_replies = [t for _, t in smm.CLIENT.sent[avant_deja:]]
     assert smm.AUTH_TASK is None
@@ -208,7 +227,7 @@ async def simulate():
                for t in deja_replies), deja_replies
     print("[OK] auth client déjà connecté : aucune fenêtre rouverte, changement par le terminal indiqué")
     avant_auth = len(smm.CLIENT.sent)
-    await smm.control("DemondraBot · 🔐 Connecter Instagram", 9052862031)
+    await smm.control("auth:instagram.com", smm.CONTROLLER_ID)
     await smm.AUTH_TASK
     auth_replies = [t for _, t in smm.CLIENT.sent[avant_auth:]]
     assert any("Ouverture de la fenêtre Instagram" in t for t in auth_replies), auth_replies
@@ -227,7 +246,7 @@ async def simulate():
     print("[OK] auth invité : commande relayée, fenêtre locale simulée, succès et liste des auths (multi-comptes inclus)")
 
     avant_arret = len(smm.CLIENT.sent)
-    await smm.control("DemondraBot · " + smm.SMM_ACTIONS["disconnect"], 9052862031)
+    await smm.control("disconnect", smm.CONTROLLER_ID)
     arret = [t for _, t in smm.CLIENT.sent[avant_arret:]]
     assert arret and arret[-1].startswith(smm.SMM_REPORT_PREFIX), arret
     assert "Compagnon arrêté" in arret[-1], arret

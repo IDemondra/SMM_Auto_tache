@@ -10,6 +10,7 @@ from ..messages import (
     SMM_ACTIONS,
     SMM_AUTH_NETWORKS,
     SMM_AUTH_PREFIX,
+    SMM_FIX_COMMAND,
     SMM_FIX_PREFIX,
     SMM_LIMIT_PREFIX,
     SMM_REMOVE_PREFIX,
@@ -22,10 +23,22 @@ from .removal import removal_notice
 from .storage import db_action_counts
 
 
+def _statistics_text() -> str:
+    counts = db_action_counts()
+    mode = "Lecture seule" if runtime.DRY_RUN else "Exécution réelle"
+    return (f"📱 Telegram connecté · Écoute active\n{runtime.NETWORK.title()} · {mode}"
+            f"\nTâches effectuées : {sum(counts.values())}\n"
+            f"Like : {counts.get('like', 0)} · Follow : {counts.get('follow', 0)} · "
+            f"Commentaire : {counts.get('comment', 0)} · Story : {counts.get('story', 0)}")
+
+
 async def control_automation(command: str, controller: int) -> None:
-    """Applique uniquement un ordre de démarrage ou d’arrêt validé par le bot."""
+    """Applique une commande reçue du bot après vérification de la session."""
     _require_access()
     if runtime.SHUTDOWN_TASK is not None:
+        return
+    if command == "stats":
+        await runtime._send_controller_notice(runtime.CLIENT, controller, _statistics_text())
         return
     if command == "stop":
         if runtime.RUN_ACTIVE or (runtime.AUTOMATION_TASK is not None and not runtime.AUTOMATION_TASK.done()):
@@ -70,21 +83,43 @@ async def control_automation(command: str, controller: int) -> None:
     await runtime._send_controller_notice(runtime.CLIENT, controller, reply)
 
 
+def _legacy_command(text: str) -> str:
+    """Décoder les anciens messages d'un serveur qui n'a pas encore été mis à jour."""
+    for prefix, action in ((SMM_FIX_PREFIX, "fix"), (SMM_LIMIT_PREFIX, "limit"), (SMM_REMOVE_PREFIX, "remove")):
+        if text.startswith(prefix):
+            return action + ":" + text.removeprefix(prefix)
+    if text.startswith(SMM_AUTH_PREFIX):
+        label = text.removeprefix(SMM_AUTH_PREFIX)
+        action = "open" if label.startswith("open:") else "auth"
+        network, _, account = label.removeprefix("open:").partition(" @")
+        for domain, name in SMM_AUTH_NETWORKS.items():
+            if name.casefold() == network.strip().casefold():
+                return f"{action}:{domain}" + (":" + account if account else "")
+        return ""
+    label = text.removeprefix("DemondraBot · ")
+    start = SMM_ACTIONS["start"]
+    if label == start or label.startswith(start + " : "):
+        return "start:" + label.removeprefix(start).removeprefix(" : ").strip().removeprefix("all:")
+    return next((key for key, value in SMM_ACTIONS.items() if value == label), "")
+
+
 async def control(text: str, controller: int) -> None:
     _require_access()
-    if runtime.SHUTDOWN_TASK is not None:
+    if runtime.SHUTDOWN_TASK is not None or controller != runtime.CONTROLLER_ID:
         return
     text = (text or "").strip()
-    if text.startswith(SMM_FIX_PREFIX):
-        if controller == runtime.CONTROLLER_ID:
-            reply = runtime.GUARD.confirm_fix(text.removeprefix(SMM_FIX_PREFIX))
+    if text.startswith("DemondraBot · "):
+        text = _legacy_command(text)
+    action, separator, argument = text.partition(":")
+    if text in ("stop", "stats") or action == "start":
+        return await control_automation(text, controller)
+    if action == "fix":
+        if SMM_FIX_COMMAND.fullmatch(argument):
+            reply = runtime.GUARD.confirm_fix(argument)
             await runtime._send_controller_notice(runtime.CLIENT, controller, reply)
         return
-    if text.startswith(SMM_LIMIT_PREFIX):
-        if controller != runtime.CONTROLLER_ID:
-            return
-        raw = text.removeprefix(SMM_LIMIT_PREFIX)
-        if not re.fullmatch(r"[0-9]{1,5}", raw) or (limit := int(raw)) > 10000:
+    if action == "limit":
+        if not re.fullmatch(r"[0-9]{1,5}", argument) or (limit := int(argument)) > 10000:
             return
         if runtime.RUN_ACTIVE:
             reply = "Arrête la série avec ⏹ Stop avant de modifier la limite."
@@ -100,12 +135,11 @@ async def control(text: str, controller: int) -> None:
         await runtime._send_state_sync(controller)
         await runtime._send_controller_notice(runtime.CLIENT, controller, reply)
         return
-    if text.startswith(SMM_REMOVE_PREFIX):
-        if controller != runtime.CONTROLLER_ID:
+    if action == "remove":
+        if not re.fullmatch(r"[0-9a-f]{24}", argument):
             return
-        reference = text.removeprefix(SMM_REMOVE_PREFIX)
         refs = runtime.CFG.get("_removal_ids", {})
-        key = next((k for k, ref in refs.items() if ref == reference), None)
+        key = next((k for k, ref in refs.items() if ref == argument), None)
         row = next((r for r in _companion_state()[0] if r[0] == key), None)
         if row:
             reply = await removal_notice(key, row[1], cfg=runtime.CFG, base=runtime.BASE)
@@ -114,28 +148,14 @@ async def control(text: str, controller: int) -> None:
         await runtime._send_state_sync(controller)
         await runtime._send_controller_notice(runtime.CLIENT, controller, reply)
         return
-    if text.startswith(SMM_AUTH_PREFIX):
-        raw_label = text[len(SMM_AUTH_PREFIX):].strip()
-        open_existing = raw_label.startswith("open:")
-        if open_existing:
-            raw_label = raw_label.removeprefix("open:").strip()
-        match = re.fullmatch(r"(.+?)(?:\s+@([\w.\-]+))?", raw_label)
-        base = match.group(1).strip() if match else raw_label
-        account = match.group(2) if match else None
-        domain = next((d for d, name in SMM_AUTH_NETWORKS.items()
-                       if name.casefold() == base.casefold()), None)
-        if domain:
-            display = f"{SMM_AUTH_NETWORKS[domain]} @{account}" if account else base
-            await start_auth(domain, display, controller, account=account, open_existing=open_existing)
+    if action in ("auth", "open"):
+        domain, named, account = argument.partition(":")
+        if domain not in SMM_AUTH_NETWORKS or (named and not automation.valid_profile_name(account)):
+            return
+        label = SMM_AUTH_NETWORKS[domain] + (f" @{account}" if named else "")
+        await start_auth(domain, label, controller, account=account or None, open_existing=action == "open")
         return
-    # Compatibilité avec les versions du bot qui envoyaient les ordres dans le chat.
-    start = "DemondraBot · " + SMM_ACTIONS["start"]
-    if text == start or text.startswith(start + " : "):
-        raw = text.removeprefix(start).removeprefix(" : ").strip()
-        return await control_automation("start:" + raw.removeprefix("all:"), controller)
-    action = next((key for key, label in SMM_ACTIONS.items()
-                   if text == "DemondraBot · " + label), None)
-    if not action:
+    if separator:
         return
     if action in ("disconnect", "removeaccount"):
         runtime.STOP_REQUESTED = True
@@ -144,21 +164,9 @@ async def control(text: str, controller: int) -> None:
             _shutdown_companion(controller, remove_session=action == "removeaccount"))
         await asyncio.shield(runtime.SHUTDOWN_TASK)
         return
-    if action == "stop":
-        return await control_automation("stop", controller)
-    state = None
     if action == "status":
         state = _companion_state()
         rows, detail = state
         reply = "\n".join(_account_lines(rows) + detail)
-    else:
-        mode = "Lecture seule" if runtime.DRY_RUN else "Exécution réelle"
-        reply = f"📱 Telegram connecté · Écoute active\n{runtime.NETWORK.title()} · {mode}"
-    if action == "stats":
-        counts = db_action_counts()
-        total = sum(counts.values())
-        reply += (f"\nTâches effectuées : {total}\n"
-                  f"Like : {counts.get('like', 0)} · Follow : {counts.get('follow', 0)} · "
-                  f"Commentaire : {counts.get('comment', 0)} · Story : {counts.get('story', 0)}")
-    await runtime._send_state_sync(controller, state=state)
-    await runtime._send_controller_notice(runtime.CLIENT, controller, reply)
+        await runtime._send_state_sync(controller, state=state)
+        await runtime._send_controller_notice(runtime.CLIENT, controller, reply)

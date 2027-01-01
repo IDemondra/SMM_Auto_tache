@@ -53,8 +53,15 @@ class CompanionAccess:
         if not isinstance(answer, str) or not answer.startswith(prefix):
             return None
         status = answer[len(prefix):]
-        if action == "renew" and status == "ok" and getattr(result, "description", None) == "pending":
+        description = getattr(result, "description", None)
+        if action == "renew" and status == "ok" and description == "pending":
             self.command_ready.set()
+        if action == "pull" and status in ("command", "more"):
+            if not isinstance(description, str) or not description or len(description) > 128:
+                return None
+            if status == "more":
+                self.command_ready.set()
+            return description
         return status
 
     async def next_command(self) -> str:
@@ -70,7 +77,7 @@ class CompanionAccess:
                 command = await self._check("pull", CHECK_TIMEOUT)
                 if command in (None, "idle"):
                     continue
-                if self.active and (command == "stop" or command.startswith("start:")):
+                if self.active and command not in ("expired", "busy", "denied", "revoked"):
                     return command
                 break
 

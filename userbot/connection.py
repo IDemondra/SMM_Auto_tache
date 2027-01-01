@@ -14,7 +14,6 @@ from ..access import REVOKED, CompanionAccess
 from ..config import configure_console, load_config
 from ..config.paths import prepare_data
 from ..messages import SMM_ACTIONS, SMM_REVOKED
-from .commands import control_automation
 from .delivery import _console_text
 from .navigation import test_navigation
 from .parsing import _flatten_buttons, extract_task_urls
@@ -170,7 +169,12 @@ async def listen(entity) -> None:
     async def wake_control(event):
         # La saisie réveille uniquement la lecture. Seule la réponse du bot donne l'ordre.
         text = (event.raw_text or "").strip()
-        if text in ("⏹ Stop", SMM_ACTIONS["stop"]) or re.fullmatch(r"[0-9]{1,5}", text):
+        if text in ("⏹ Stop", SMM_ACTIONS["stop"], SMM_ACTIONS["stats"]) or re.fullmatch(r"[0-9]{1,5}", text):
+            access.command_ready.set()
+
+    @runtime.CLIENT.on(events.UserUpdate(chats=peer))
+    async def wake_inline_control(event):
+        if event.typing:
             access.command_ready.set()
 
     async def receive_controls():
@@ -179,7 +183,7 @@ async def listen(entity) -> None:
             if runtime.SHUTDOWN_TASK is not None:
                 return
             try:
-                await control_automation(command, peer.id)
+                await runtime.control(command, peer.id)
             except Exception as error:
                 runtime.log.warning("Commande non traitée (%s)", type(error).__name__)
 
@@ -189,7 +193,7 @@ async def listen(entity) -> None:
         if text == SMM_REVOKED:
             access.revoked.set()
             return
-        if not access.active or runtime.SHUTDOWN_TASK is not None:
+        if not access.active or runtime.SHUTDOWN_TASK is not None or not text.startswith("DemondraBot · "):
             return
         start_command = "DemondraBot · " + SMM_ACTIONS["start"]
         if text == start_command or text.startswith(start_command + " : "):
