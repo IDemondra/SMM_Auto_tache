@@ -109,7 +109,8 @@ async def control(text: str, controller: int) -> None:
             runtime.RUN_ACTIVE = True
             runtime.STOP_REQUESTED = False
             runtime.AUTOMATION_TASK = asyncio.create_task(runtime._automation_loop(controller))
-            reply = ("▶ Automatisation commencée sans objectif. Touche ⏹ Stop pour l’arrêter."
+            reply = ("▶ Automatisation commencée sans objectif.\n"
+                     "⏹ Stop pour l’arrêter."
                      if not count else
                      f"▶ Automatisation commencée. Arrêt après {count} tâche{'s' if count > 1 else ''} validée{'s' if count > 1 else ''}.")
         await runtime._send_state_sync(controller)
