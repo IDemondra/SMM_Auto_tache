@@ -83,24 +83,24 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         return "failed"
     except Exception as error:
         reason = automation.failure_reason(error)
-        runtime.log.warning("Tâche SMM en échec (%s)", type(error).__name__)
+        runtime.log.warning("Tâche en échec (%s)", type(error).__name__)
         title = "Tâche ignorée" if runtime.RUN_ACTIVE else "Échec"
-        message = f"⚠️ [SMM] {title} · {automation.action_label(task)}\n{url}\n{reason}"
+        message = f"⚠️ {title} · {automation.action_label(task)}\n{url}\n{reason}"
         await notify(message, photo=task.get("screenshot"))
         return "failed"
     shot = task.get("screenshot")
     if task.get("requested"):
-        await runtime.report_owner(f"⏳ [SMM] Demande envoyée, en attente d’accord.\n{url}\n"
+        await runtime.report_owner(f"⏳ Demande envoyée, en attente d’accord.\n{url}\n"
                            "Aucune validation transmise au distributeur.", photo=shot)
         return "failed"
     if not single:
-        await runtime.report_owner(f"ℹ️ [SMM] Plusieurs liens : validation manuelle nécessaire.\n{url}", photo=shot)
+        await runtime.report_owner(f"ℹ️ Plusieurs liens : validation manuelle nécessaire.\n{url}", photo=shot)
         return "failed"
     # La confirmation d’un Follow peut arriver après un changement de compte.
     username = getattr(runtime.RUN_BROWSER, "_users", {}).get(account) or (account or "").partition(":")[2]
     if follow:
         if not shot and (verify_follow or not runtime.RUN_ACTIVE or not runtime.RUN_BROWSER or not account):
-            await runtime.report_owner(f"⚠️ [SMM] Capture manquante : abonnement non validé.\n{url}")
+            await runtime.report_owner(f"⚠️ Capture manquante : abonnement non validé.\n{url}")
             return "failed"
         key = (runtime.DISTRIBUTOR_ID, msg.id, url)
         runtime.PENDING_PROOF[key] = (shot, runtime.time.monotonic() + 600, runtime.AUTOMATION_TASK, username)
@@ -116,15 +116,15 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         try:
             await _send_task_action(msg.click, index)
         except Exception as error:
-            runtime.log.warning("Validation SMM impossible (%s)", type(error).__name__)
-            await notify(f"⚠️ [SMM] Impossible de confirmer la validation. Cette tâche ne compte pas.\n{url}", photo=shot)
+            runtime.log.warning("Validation impossible (%s)", type(error).__name__)
+            await notify(f"⚠️ Impossible de confirmer la validation. Cette tâche ne compte pas.\n{url}", photo=shot)
             return "failed"
     if follow:
         return "proof"
     if index is None:
         message = ("Commentaire publié, mais le bouton de validation est introuvable." if action == "comment"
                    else "Impossible de choisir le bouton de validation. Cette tâche ne compte pas.")
-        await notify(f"⚠️ [SMM] {message}\n{url}", photo=shot)
+        await notify(f"⚠️ {message}\n{url}", photo=shot)
         return "failed"
     # Le commentaire peut avoir son clavier dans un second message.
     _mark_validated((runtime.DISTRIBUTOR_ID, task_id if task_id is not None else msg.id, url), action)

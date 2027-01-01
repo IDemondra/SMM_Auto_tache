@@ -110,7 +110,7 @@ async def pause_instagram(prof: dict, error: automation.InstagramSessionChalleng
     runtime.log.warning("Profil Instagram mis en pause. %s Reconnexion manuelle requise.", reason)
     label = automation.profile_display(prof)
     await notify_owner(
-        f"🔐 [SMM] {label} en pause. {reason}\n"
+        f"🔐 {label} en pause. {reason}\n"
         "Les autres profils restent disponibles. Pour réactiver celui-ci, arrête l’automatisation, "
         "reconnecte ce compte dans 🔐 Authentification puis relance les tâches.")
     if runtime.CONTROLLER_ID is not None:
@@ -163,7 +163,7 @@ async def _identify_profiles(domain: str, profiles: Iterable[tuple[int, dict]], 
         if not key:
             runtime.log.info("%s ignoré. Aucun pseudo configuré.", reference)
         elif forced and key != forced:
-            runtime.log.info("%s ignoré. SMM_ACCOUNT_USERNAME impose un autre compte.", reference)
+            runtime.log.info("%s ignoré. Un autre compte est imposé par la configuration.", reference)
         elif key in labels:
             runtime.log.info("%s ignoré. Ce pseudo est déjà utilisé par un autre profil.", reference)
         else:
@@ -228,9 +228,9 @@ class AccountMenu:
             runtime.log.info("Profil instagram %s n'a aucune tâche disponible.", pseudo)
             return
         reason = {
-            "empty": "aucune tâche disponible chez SMM Kingdom",
-            "review": "compte en vérification chez SMM Kingdom",
-            "flagged": "compte signalé par SMM Kingdom",
+            "empty": "aucune tâche disponible auprès du service de tâches",
+            "review": "compte en vérification auprès du service de tâches",
+            "flagged": "compte signalé par le service de tâches",
         }.get(status)
         if reason:
             reference = f"Profil instagram {pseudo}" if pseudo else self._references.get(key, "Compte Instagram")
@@ -242,9 +242,9 @@ class AccountMenu:
         ignored = {}
         for label, key in profiles.items():
             if label in runtime.FLAGGED_ACCOUNTS:
-                ignored[key] = "Compte signalé par SMM Kingdom."
+                ignored[key] = "Compte signalé par le service de tâches."
             elif label not in offered:
-                ignored[key] = "Le pseudo est absent du menu SMM Kingdom."
+                ignored[key] = "Le pseudo est absent du menu des tâches."
         for key, reason in ignored.items():
             if reason != self._ignored.get(key):
                 runtime.log.info("%s ignoré. %s", self._references.get(key, "Compte Instagram"), reason)

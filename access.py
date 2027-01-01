@@ -61,7 +61,7 @@ class CompanionAccess:
             raise SystemExit("Un autre compagnon est actif sur ce compte. Ferme son terminal avec Ctrl+C. "
                              f"S’il est déjà fermé, attends {SMM_ACCESS_TTL} secondes puis relance python -m smm.")
         if status in ("revoked", "denied"):
-            raise SystemExit("Accès SMM refusé. Ouvre @DemondraBot avec ce compte et touche 🔑 Demander un PIN.")
+            raise SystemExit("Accès refusé. Ouvre @DemondraBot avec ce compte et touche 🔑 Demander un PIN.")
         if status != "ok" or _clock() >= started + SMM_ACCESS_TTL:
             raise SystemExit(UNAVAILABLE)
         self.deadline = started + SMM_ACCESS_TTL

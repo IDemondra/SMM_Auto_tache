@@ -28,7 +28,7 @@ async def on_message(msg, account=None) -> runtime.TaskResult | None:
     try:
         return await _handle_message(msg, account)
     except Exception as error:
-        runtime.log.warning("Message SMM ignoré (%s)", type(error).__name__)
+        runtime.log.warning("Message ignoré (%s)", type(error).__name__)
         if runtime.RUN_DONE > before:
             return "next"  # Une notification peut échouer après la validation.
         if not runtime.RUN_ACTIVE or runtime.DRY_RUN or runtime.STOP_REQUESTED or getattr(msg, "out", False):
@@ -58,7 +58,7 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
             action = guess_action(text, url)
             if action in SMM_TASK_TYPES and db_new_task(msg.id, url, action):
                 await runtime.report_owner(
-                    f"🧪 [SMM dry-run] Tâche détectée (rien exécuté)\n{parse_reward(text)} {url}\n"
+                    f"🧪 [dry-run] Tâche détectée (rien exécuté)\n{parse_reward(text)} {url}\n"
                     f"Action devinée : {action}")
         return
     for key, (_, expires, _, _) in list(runtime.PENDING_PROOF.items()):

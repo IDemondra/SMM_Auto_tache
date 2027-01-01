@@ -98,7 +98,7 @@ class DistributorGuard:
                                "(distributor, account, warning, command, resolved) VALUES (?, ?, ?, ?, ?)",
                                (self.distributor, name, hold.warning, hold.command, hold.resolved))
             except sqlite3.Error as error:
-                runtime.log.warning("Pause SMM non enregistrée (%s)", type(error).__name__)
+                runtime.log.warning("Pause non enregistrée (%s)", type(error).__name__)
 
     def confirm_account(self, name: str, *, command: int = 0) -> bool:
         hold = self.holds.get(name)
@@ -187,11 +187,11 @@ async def _process_flagged(messages, *, image_only=False) -> None:
             instructions = " et ".join(tasks) or "effectue la correction demandée"
             # Telegram tronque les commandes avec un point ou plus de 32 caractères.
             command = f"/fix_{name}" if re.fullmatch(r"[a-z0-9_]{1,28}", name) else f"/fixid_{warning}"
-            notice = (f"⚠️ [SMM] Intervention manuelle requise.\nSur @{name}, {instructions}.\n\n"
+            notice = (f"⚠️ Intervention manuelle requise.\nSur @{name}, {instructions}.\n\n"
                       f"Une fois le problème réglé, touche {command} ici pour remettre ce compte en rotation.\n"
                       "Si tu envoies la commande demandée dans SMM Kingdom, la reprise est automatique.")
         else:
-            notice = ("⏸ [SMM] Vérification possible dans SMM Kingdom. Ouvre la conversation Telegram "
+            notice = ("⏸ Vérification possible dans SMM Kingdom. Ouvre la conversation Telegram "
                       "et résous manuellement le CAPTCHA. Les tâches sont en pause jusqu’à confirmation "
                       "de SMM Kingdom. Tu peux toujours utiliser Stop.")
         await notify_owner(notice)
@@ -224,4 +224,4 @@ def account_blocked(key: str | None) -> bool:
 
 def check_task_allowed() -> None:
     if runtime.GUARD.paused or account_blocked(runtime.SELECTED_ACCOUNT):
-        raise RuntimeError("Intervention manuelle requise dans SMM Kingdom.")
+        raise RuntimeError("Intervention manuelle requise auprès du service de tâches.")

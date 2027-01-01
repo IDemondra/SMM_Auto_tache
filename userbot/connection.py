@@ -14,6 +14,7 @@ from ..access import REVOKED, CompanionAccess
 from ..config import configure_console, load_config
 from ..config.paths import prepare_data
 from ..messages import SMM_ACTIONS, SMM_REVOKED
+from .delivery import _console_text
 from .navigation import test_navigation
 from .parsing import _flatten_buttons, extract_task_urls
 from .relay import _report_distributor_missing
@@ -77,7 +78,7 @@ def load_settings(base: Path, *, legacy: bool = False) -> dict:
     try:
         cfg["_report_chat_id"] = int(chat_id or 0)
     except ValueError:
-        raise SystemExit("SMM_REPORT_CHAT_ID doit être un identifiant numérique.") from None
+        raise SystemExit("L’identifiant du chat de rapport doit être numérique.") from None
     cfg["_report_token"] = token
     return cfg
 
@@ -122,7 +123,7 @@ async def main(base: Path | None = None, *, legacy: bool = False) -> None:
     print("📱 Connexion à TON compte Telegram : entre ton numéro international,")
     print("   puis saisis dans ce terminal le code reçu dans ton application Telegram.")
     print("   Une session existante sera réutilisée. N’envoie jamais ton code à un bot.")
-    print("   La session sera sauvegardée localement (smm_session) et révocable dans Telegram.")
+    print("   La session sera sauvegardée localement et révocable dans Telegram.")
     try:
         await runtime.CLIENT.start()  # Téléphone, code et éventuel mot de passe saisis localement.
         try:
@@ -142,7 +143,7 @@ async def main(base: Path | None = None, *, legacy: bool = False) -> None:
                 except OSError:
                     raise SystemExit("Impossible de supprimer la session Telegram locale. "
                                      "Vérifie qu’aucun autre compagnon ne l’utilise.") from None
-                print("🗑 Session Telegram supprimée. Relance python -m smm pour te connecter.")
+                print("🗑 Session Telegram supprimée. Relance le compagnon pour te connecter.")
         else:
             await runtime.CLIENT.disconnect()
 
@@ -221,8 +222,9 @@ async def _run_session(entity, access: CompanionAccess, handlers: set) -> None:
                                ("Après choix compte", step3)):
             print(f"📥 {label} : {len(replies)} réponse(s)")
             for m in replies:
-                boutons = [getattr(b, "text", "?") for b in _flatten_buttons(m)]
-                print(f"   {(m.text or '')[:300]}")
+                boutons = [_console_text(str(getattr(b, "text", "?"))) for b in _flatten_buttons(m)]
+                response = _console_text(m.text or "")
+                print(f"   {response[:300]}")
                 if boutons:
                     print(f"   boutons : {boutons}")
         return
@@ -231,8 +233,9 @@ async def _run_session(entity, access: CompanionAccess, handlers: set) -> None:
         replies = await runtime.test_click(runtime.CLIENT, entity)
         if replies:
             for m in replies:
-                boutons = [getattr(b, "text", "?") for b in _flatten_buttons(m)]
-                print(f"📥 Réponse SMM : {(m.text or '')[:300]}")
+                boutons = [_console_text(str(getattr(b, "text", "?"))) for b in _flatten_buttons(m)]
+                response = _console_text(m.text or "")
+                print(f"📥 Réponse Telegram : {response[:300]}")
                 if boutons:
                     print(f"   boutons : {boutons}")
         else:
@@ -260,7 +263,7 @@ async def _run_session(entity, access: CompanionAccess, handlers: set) -> None:
             finally:
                 handlers.discard(asyncio.current_task())
 
-    runtime.log.info("Écoute SMM — dry_run=%s auto_navigate=%s réseau=%s",
+    runtime.log.info("Écoute des tâches — dry_run=%s auto_navigate=%s réseau=%s",
              runtime.DRY_RUN, runtime.AUTO_NAVIGATE, runtime.NETWORK)
     # Conserver la connexion pour signaler la fermeture avant la déconnexion de main().
     await asyncio.shield(runtime.CLIENT.disconnected)

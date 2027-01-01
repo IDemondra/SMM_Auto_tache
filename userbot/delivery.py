@@ -13,12 +13,20 @@ from .parsing import _flatten_buttons
 from .storage import _discard_follow
 
 
+def _console_text(text: str) -> str:
+    text = re.sub(r"\[SMM(?:\s+dry-run)?\]\s*", "", text, flags=re.I)
+    text = re.sub(r"\bSMM\s+Kingdom\b", "service de tâches", text, flags=re.I)
+    text = re.sub(r"\bSMM\b", "", text, flags=re.I)
+    return re.sub(r"[ \t]{2,}", " ", text)
+
+
 async def report_owner(text: str, photo: str | None = None) -> None:
     """Envoie le rapport au bot configuré ou affiche son contenu dans la console."""
     token, chat_id = runtime.CFG.get("_report_token"), runtime.CFG.get("_report_chat_id")
     if not token or not chat_id:
+        console_text = _console_text(text)
         level = logging.WARNING if text.lstrip().startswith(("⚠️", "❌", "🔐")) else logging.INFO
-        runtime.log.log(level, "%s", text)
+        runtime.log.log(level, "%s", console_text)
         return
     from telegram import Bot
 

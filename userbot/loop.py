@@ -56,7 +56,7 @@ async def _next_replies(entity, message_id: int, before_proof: int | None) -> li
     try:
         return await runtime._task_replies(entity, message_id, before_proof) or []
     except Exception as error:
-        runtime.log.warning("Réponse de SMM Kingdom indisponible (%s). Reprise au menu.", type(error).__name__)
+        runtime.log.warning("Réponse du service de tâches indisponible (%s). Reprise au menu.", type(error).__name__)
         return []
 
 
@@ -169,7 +169,7 @@ async def _automation_loop(controller: int) -> None:
                 try:
                     await guarded_history(runtime.CLIENT, runtime.DISTRIBUTOR_ENTITY or runtime.DISTRIBUTOR_ID, 12)
                 except Exception as error:
-                    runtime.log.warning("Vérification SMM différée (%s)", type(error).__name__)
+                    runtime.log.warning("Vérification différée (%s)", type(error).__name__)
                 continue
             if continuation:
                 prompts, steps, chosen, candidates = [], continuation, "", []
