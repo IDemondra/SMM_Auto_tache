@@ -2,21 +2,23 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 
 from .. import automation
 from .. import userbot as runtime
-from ..messages import send_report
+from ..messages import send_report, task_success_message
 from .guards import check_task_allowed
 from .parsing import _flatten_buttons
 from .storage import _discard_follow
 
 
 async def report_owner(text: str, photo: str | None = None) -> None:
-    """Rapport via le bot choisi pour SMM ou résumé dans le terminal."""
+    """Envoie le rapport au bot configuré ou affiche son contenu dans la console."""
     token, chat_id = runtime.CFG.get("_report_token"), runtime.CFG.get("_report_chat_id")
     if not token or not chat_id:
-        runtime.log.info("[rapport console] %s", text.splitlines()[0] if text else "")
+        level = logging.WARNING if text.lstrip().startswith(("⚠️", "❌", "🔐")) else logging.INFO
+        runtime.log.log(level, "%s", text)
         return
     from telegram import Bot
 
@@ -25,6 +27,20 @@ async def report_owner(text: str, photo: str | None = None) -> None:
             await send_report(b, chat_id, {"screenshot": photo}, text)
     except Exception as e:
         runtime.log.warning("Rapport Telegram indisponible (%s)", type(e).__name__)
+
+
+async def _report_task_completed(action: str) -> None:
+    text = task_success_message(action)
+    if not text:
+        return
+    if (runtime.CONTROLLER_ID and runtime.CLIENT is not None
+            and not (runtime.CFG.get("_report_token") and runtime.CFG.get("_report_chat_id"))):
+        try:
+            await runtime._send_controller_notice(runtime.CLIENT, runtime.CONTROLLER_ID, text)
+            return
+        except Exception as error:
+            runtime.log.warning("Confirmation de tâche non envoyée (%s)", type(error).__name__)
+    await report_owner(text)
 
 
 def _button_index(msg, allowed) -> int | None:

@@ -95,6 +95,7 @@ async def main(base: Path | None = None, *, legacy: bool = False) -> None:
     ))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=[console])
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("telethon.client.uploads").setLevel(logging.WARNING)
     runtime.CFG = load_settings(runtime.BASE, legacy=legacy)
     if "--login" in sys.argv:
         arg = sys.argv.index("--login") + 1

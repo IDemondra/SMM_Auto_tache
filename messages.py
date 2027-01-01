@@ -15,6 +15,16 @@ SMM_ACTIONS = {"status": "📊 Mon statut", "start": "▶ Commencer l'automatisa
 SMM_TASK_TYPES = frozenset({"follow", "like", "comment", "story"})
 SMM_TASKS_LABEL = "Mode Tout · likes, follows, commentaires et stories"
 TASK_COUNT_HINT = "1 à 10 000 tâches · 0 = sans limite"
+TASK_SUCCESS_MESSAGES = {
+    "like": "❤️ Like effectué avec succès",
+    "follow": "➕ Follow effectué avec succès",
+    "comment": "💬 Commentaire publié avec succès",
+    "story": "👁 Story visionnée avec succès",
+}
+
+
+def task_success_message(action: str) -> str | None:
+    return TASK_SUCCESS_MESSAGES.get(action)
 SMM_AUTH_NETWORKS = {"instagram.com": "Instagram"}
 SMM_AUTH_PREFIX = "DemondraBot · 🔐 Connecter "
 SMM_FIX_COMMAND = re.compile(r"^/fix(?:_([a-z0-9_.-]{1,30})|id_([1-9][0-9]{0,18}))$", re.I | re.ASCII)

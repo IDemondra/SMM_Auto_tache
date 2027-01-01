@@ -15,7 +15,7 @@ from .accounts import (
     _matching_accounts,
     _network_domain,
 )
-from .delivery import _button_index, _require_access, _send_task_action, _skip_task
+from .delivery import _button_index, _require_access, _report_task_completed, _send_task_action, _skip_task
 from .guards import _process_flagged, account_blocked
 from .parsing import extract_task_urls, guess_action, parse_reward
 from .proofs import _back_after_proof, _requests_proof, _send_proof
@@ -105,6 +105,7 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
                     _count_executed_task("follow", pending.username)
                 pending.confirmed = True
                 pending.cleanup()
+                await _report_task_completed("follow")
                 return
     if runtime.STOP_REQUESTED:
         return  # preuve/Complet ci-dessus : fin d'une tâche déjà exécutée, toujours traités

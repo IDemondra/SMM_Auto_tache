@@ -8,7 +8,7 @@ from .. import userbot as runtime
 from ..messages import SMM_TASK_TYPES
 from .accounts import pause_instagram
 from .guards import account_blocked, check_task_allowed
-from .delivery import _button_index, _require_access, _send_task_action
+from .delivery import _button_index, _report_task_completed, _require_access, _send_task_action
 from .proofs import _send_proof
 from .storage import _mark_validated
 
@@ -129,6 +129,7 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
     # Le commentaire peut avoir son clavier dans un second message.
     _mark_validated((runtime.DISTRIBUTOR_ID, task_id if task_id is not None else msg.id, url), action)
     _count_executed_task(action, username)
+    await _report_task_completed(action)
     return "next"
 
 
