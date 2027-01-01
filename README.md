@@ -200,7 +200,7 @@ Le retrait efface l’entrée de `data/config.json`, le dossier Chromium du prof
 
 **Rotation des comptes**
 
-À chaque tour, le compagnon mélange les comptes disponibles et les essaie une fois chacun. Si SMM Kingdom annonce qu’un compte est en vérification 🟡 ou sans tâche, il passe au suivant.
+À chaque tour, le compagnon mélange les comptes disponibles et les essaie une fois chacun. Si SMM Kingdom annonce qu’un compte est en vérification 🟡, le compagnon passe directement au pseudo suivant et ignore ce compte jusqu’au prochain démarrage de l’automatisation. Un compte sans tâche reste disponible au tour suivant.
 
 Avant de démarrer une série, ouvre **🤖 Automatisation SMM → 🔢 Tâches par compte** dans Telegram. Choisis **2**, **5**, **10** ou envoie un entier de 0 à 10 000. Avec **2**, le bot change de compte après deux tâches validées dans le tour. Les tâches ignorées ne comptent pas. L’objectif global de la série reste prioritaire.
 

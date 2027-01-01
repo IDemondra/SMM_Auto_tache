@@ -22,11 +22,13 @@ from .parsing import extract_task_urls
 from .storage import _discard_follow
 
 
-async def _task_replies(entity, after: int, before_proof: int | None) -> list | None:
+async def _task_replies(entity, after: int, before_proof: int | None,
+                        account_menu: AccountMenu | None = None) -> list | None:
     """Attend la tâche suivante ou l’annonce de fin, sans renvoyer le menu Tasks."""
     deadline = runtime.time.monotonic() + (120 if before_proof is not None else 20)
     tasks = []
     no_tasks = False
+    chosen = account_menu.last_chosen if account_menu else ""
     while not runtime.STOP_REQUESTED and (not runtime.RUN_TARGET or runtime.RUN_DONE < runtime.RUN_TARGET) \
             and runtime.time.monotonic() < deadline:
         recent = await guarded_history(runtime.CLIENT, entity, 12)
@@ -40,7 +42,11 @@ async def _task_replies(entity, after: int, before_proof: int | None) -> list | 
             if extract_task_urls(msg):
                 tasks.append(msg)
             else:
-                no_tasks = no_tasks or bool(distributor_account_status(comments.message_text(msg)))
+                status = distributor_account_status(comments.message_text(msg), chosen)
+                if status == "review" and account_menu and chosen:
+                    account_menu.report_status(runtime.SELECTED_ACCOUNT, status, chosen)
+                    return []
+                no_tasks = no_tasks or bool(status)
                 if await runtime.on_message(msg) == "failed":
                     proof_failed = True
         if before_proof is not None and proof_failed:
@@ -52,9 +58,9 @@ async def _task_replies(entity, after: int, before_proof: int | None) -> list | 
     return tasks or None
 
 
-async def _next_replies(entity, message_id: int, before_proof: int | None) -> list:
+async def _next_replies(entity, message_id: int, before_proof: int | None, account_menu: AccountMenu) -> list:
     try:
-        return await runtime._task_replies(entity, message_id, before_proof) or []
+        return await runtime._task_replies(entity, message_id, before_proof, account_menu) or []
     except Exception as error:
         runtime.log.warning("Réponse du service de tâches indisponible (%s). Reprise au menu.", type(error).__name__)
         return []
@@ -73,7 +79,7 @@ async def _back_at_limit(entity) -> None:
         runtime.log.warning("Retour au menu après la limite non confirmé (%s).", type(error).__name__)
 
 
-async def _run_steps(steps, entity, account_target: int) -> list:
+async def _run_steps(steps, entity, account_target: int, account_menu: AccountMenu) -> list:
     """Conserver le compte pour les réponses directes, sinon reprendre au menu."""
     for step in steps or ():
         if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
@@ -89,8 +95,12 @@ async def _run_steps(steps, entity, account_target: int) -> list:
         if result == "failed":
             _discard_follow(step.id)
             continue
-        replies = await _next_replies(entity, step.id, before if result == "proof" else None)
+        replies = await _next_replies(entity, step.id, before if result == "proof" else None, account_menu)
         if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
+            return []
+        if account_menu.awaiting_choice:
+            if result == "proof":
+                _discard_follow(step.id)
             return []
         if (runtime.GUARD.paused or step.id <= runtime.GUARD.resume_after
                 or account_blocked(runtime.SELECTED_ACCOUNT)):
@@ -102,7 +112,7 @@ async def _run_steps(steps, entity, account_target: int) -> list:
         if result == "proof" and runtime.RUN_DONE == before:
             runtime.log.warning("Abonnement non confirmé. Tâche ignorée.")
             if not replies and await _skip_task(step, "follow") == "skip":
-                return await _next_replies(entity, step.id, None)
+                return await _next_replies(entity, step.id, None, account_menu)
             _discard_follow(step.id)
         return replies
     return []
@@ -129,7 +139,7 @@ async def _automation_loop(controller: int) -> None:
     tried: set[str] = set()
     retry = []
     continuation = []
-    last_account, last_candidates = "", []
+    last_candidates = []
     reason = "Aucune nouvelle tâche reçue chez le distributeur."
     cancelled = False
     try:
@@ -199,7 +209,7 @@ async def _automation_loop(controller: int) -> None:
                 reason = _NO_AVAILABLE_ACCOUNT
                 break
             if chosen:
-                last_account, last_candidates = chosen, candidates
+                account_menu.last_chosen, last_candidates = chosen, candidates
                 tried.add(_account_label_key(chosen))
                 # Un passage par compte et par tour, y compris les tâches reçues sans repasser par le menu.
                 account_target = runtime.RUN_DONE + limit if limit else 0
@@ -211,9 +221,9 @@ async def _automation_loop(controller: int) -> None:
                     if unavailable == "flagged":
                         await _process_flagged(steps)
                     steps = []
-            continuation = await _run_steps(steps, entity, account_target)
+            continuation = await _run_steps(steps, entity, account_target, account_menu)
             if not chosen and steps and not continuation:
-                chosen = last_account
+                chosen = account_menu.last_chosen
             if runtime.GUARD.paused or account_blocked(runtime.SELECTED_ACCOUNT):
                 continuation = []
                 runtime.SELECTED_ACCOUNT = None
@@ -224,7 +234,11 @@ async def _automation_loop(controller: int) -> None:
                 continue
             runtime.SELECTED_ACCOUNT = None
             candidates = candidates or last_candidates
-            if candidates and all(_account_label_key(label) in tried for label in candidates):
+            labels = {_account_label_key(label) for label in candidates}
+            if labels and labels <= tried | account_menu.reviewed:
+                if labels <= account_menu.reviewed and not retry and not (profiles.keys() & runtime.FLAGGED_ACCOUNTS):
+                    reason = _NO_AVAILABLE_ACCOUNT
+                    break
                 await _next_round("Tour terminé.", tried, profiles, retry)
             elif not chosen:
                 await runtime._sleep_poll(max(1.0, runtime.POLL_INTERVAL))

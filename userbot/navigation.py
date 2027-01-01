@@ -22,7 +22,7 @@ from .proofs import _requests_proof
 from .storage import _discard_follow, _pending_account, db_new_skip, db_new_task
 
 
-def _resume_follow(recent, profiles):
+def _resume_follow(recent, profiles, reviewed=()):
     """Une relance du menu ou une image sans légende peut masquer le Follow encore ouvert."""
     reminder = False
     for i, msg in enumerate(recent):  # du plus récent au plus ancien
@@ -45,14 +45,14 @@ def _resume_follow(recent, profiles):
                     return None
                 for label, profile in profiles.items():
                     if profile == account:
-                        return msg, label
+                        return None if label in reviewed else (msg, label)
                 return msg, None  # Le profil enregistré n’est plus connecté.
             if reminder and not db_new_task(msg.id, urls[0], "follow", record=False):
                 return None  # Rappel tardif d’une tâche déjà validée ou ignorée.
             # Tâche arrivée entre deux lectures : le pseudo envoyé juste avant doit être identifiable.
             if reminder and i + 1 < len(recent) and getattr(recent[i + 1], "out", False):
                 label = _account_label_key(comments.message_text(recent[i + 1]))
-                if label in runtime.FLAGGED_ACCOUNTS:
+                if label in reviewed or label in runtime.FLAGGED_ACCOUNTS:
                     return None
                 if label in profiles and db_new_task(msg.id, urls[0], "follow", account=profiles[label]):
                     return msg, label
@@ -72,10 +72,11 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     recent = await guarded_history(client, entity, 12)
     if runtime.GUARD.paused or runtime.STOP_REQUESTED:
         return ([], [], []), "", []
+    reviewed = account_menu.reviewed if account_menu else set()
     if account_blocked(runtime.SELECTED_ACCOUNT):
         runtime.SELECTED_ACCOUNT = None
     if runtime.RUN_ACTIVE and domain == "instagram.com":
-        pending = _resume_follow(recent, profiles)
+        pending = _resume_follow(recent, profiles, reviewed)
         if pending:
             msg, label = pending
             if label is None:
@@ -86,7 +87,9 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
                 return ([], [], []), "", list(previous_candidates)
             runtime.SELECTED_ACCOUNT = profiles[label]
             return ([], [], [msg]), label, list(previous_candidates)
-    incoming = [msg for msg in recent if not getattr(msg, "out", False)]
+    # Un reçu tardif ne change pas le clavier actif du distributeur.
+    incoming = [msg for msg in recent if not getattr(msg, "out", False)
+                and not runtime._COMPLETION_RECEIPT_RE.match(comments.message_text(msg))]
     if runtime.RUN_ACTIVE and runtime.SELECTED_ACCOUNT and runtime.LAST_TASK:
         queued = [msg for msg in reversed(incoming) if msg.id > runtime.LAST_TASK[1] and extract_task_urls(msg)]
         if queued:
@@ -96,6 +99,8 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     current_network = None
     latest_status = (distributor_account_status(comments.message_text(incoming[0]))
                      if runtime.RUN_ACTIVE and previous_candidates and incoming else None)
+    if not incoming and account_menu and account_menu.awaiting_choice:
+        latest_status = "review"
     if latest_status == "review":
         current_network = domain
     elif incoming and _is_account_prompt(incoming[0]):
@@ -139,11 +144,12 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
             # Le distributeur peut renvoyer son ordre initial à chaque sélection.
             order = {_account_label_key(label): i for i, label in enumerate(previous_candidates)}
             candidates.sort(key=lambda label: order.get(_account_label_key(label), len(order)))
-    remaining = [label for label in candidates if _account_label_key(label) not in excluded]
-    if latest_status == "review" and len(remaining) > 1:
-        latest_text = comments.message_text(incoming[0])
-        remaining = [label for label in remaining if not distributor_account_status(latest_text, label)]
-    account = remaining[0] if remaining else ""
+    if latest_status == "review" and incoming:
+        text = comments.message_text(incoming[0])
+        reviewed.update(_account_label_key(label) for label in candidates
+                        if distributor_account_status(text, label) == "review")
+    candidates = [label for label in candidates if _account_label_key(label) not in reviewed]
+    account = next((label for label in candidates if _account_label_key(label) not in excluded), "")
     step3 = []
     if account and not runtime.STOP_REQUESTED:
         runtime.SELECTED_ACCOUNT = profiles[_account_label_key(account)]

@@ -212,18 +212,26 @@ def _detected_distributor_accounts(messages, domain: str) -> list[str]:
 
 
 class AccountMenu:
-    """Conserve le dernier clavier reçu pendant une seule série, avant filtrage local."""
+    """Conserve le clavier et les comptes en vérification pour la durée de la série."""
 
     def __init__(self):
         self.offered: list[str] = []
+        self.reviewed: set[str] = set()
+        self.last_chosen = ""
         self._ignored: dict[str, str] = {}
         self._references = {
             automation.profile_key(prof): _profile_reference(number, prof)
             for number, prof in enumerate(automation.profiles_for_domain("instagram.com", runtime.CFG), 1)
         }
 
+    @property
+    def awaiting_choice(self) -> bool:
+        return _account_label_key(self.last_chosen) in self.reviewed
+
     def report_status(self, key: str | None, status: str, label: str = "") -> None:
         pseudo = label.strip().lstrip("@")
+        if status == "review" and pseudo:
+            self.reviewed.add(_account_label_key(pseudo))
         if status == "empty" and pseudo:
             runtime.log.info("Profil instagram %s n'a aucune tâche disponible.", pseudo)
             return
