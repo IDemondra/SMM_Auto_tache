@@ -134,6 +134,18 @@ def _reserve(db, profile: str, media: str, url: str) -> bool:
         return inserted.rowcount == 1
 
 
+async def _on_screen(page, locator) -> bool:
+    """Visible pour Playwright ne suffit pas : le champ du volet mobile peut être sous l'écran."""
+    try:
+        box = await locator.first.bounding_box(timeout=1000)
+        size = await page.evaluate("() => ({width: innerWidth, height: innerHeight})")
+    except Exception:
+        return False
+    if not box or not size:
+        return False
+    return box["y"] >= -2 and box["y"] + box["height"] <= size["height"] + 2
+
+
 async def _open_mobile_comments(page, target, media: str, mobile: bool = False) -> None:
     """Le volet peut se refermer au rechargement de la publication."""
     from playwright.async_api import TimeoutError as PlaywrightTimeout
@@ -144,7 +156,7 @@ async def _open_mobile_comments(page, target, media: str, mobile: bool = False) 
     # Sur mobile réel (Termux lent), l'ouverture du volet ou la page /comments/ dépassent souvent 8 s.
     await target.or_(button).or_(more).first.wait_for(
         state="visible", timeout=30000 if mobile else 8000)
-    if await target.count():
+    if await _on_screen(page, target):
         return
     opener = (button if await button.count() else more).first
     href = await opener.get_attribute("href", timeout=8000 if mobile else 3000)
