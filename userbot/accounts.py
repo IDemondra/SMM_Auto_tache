@@ -98,9 +98,9 @@ async def _rotation_profiles(domain: str | None, *, menu: AccountMenu | None = N
 def _profile_reference(number: int, prof: dict) -> str:
     # Les dossiers personnalisés peuvent contenir un pseudo ou un chemin privé.
     folder = Path(str(prof.get("user_data_dir") or "")).name
-    reference = f"Profil Instagram n°{number}"
+    reference = f"Profil n°{number}"
     if re.fullmatch(r"instagram-compte[0-9]+(?:-[0-9]+)?", folder):
-        return f"{reference} ({folder})"
+        return f"{reference} ({folder.removeprefix('instagram-')})"
     return reference
 
 
@@ -120,7 +120,7 @@ def suspend_instagram(prof: dict, reason: str, *, cfg: dict, base: Path) -> None
 async def pause_instagram(prof: dict, error: automation.InstagramSessionChallenge) -> None:
     reason = automation.failure_reason(error)
     suspend_instagram(prof, reason, cfg=runtime.CFG, base=runtime.BASE)
-    runtime.log.warning("Profil Instagram mis en pause. %s Reconnexion manuelle requise.", reason)
+    runtime.log.warning("Profil mis en pause. %s Reconnexion manuelle requise.", reason)
     label = automation.profile_display(prof)
     await notify_owner(
         f"🔐 {label} en pause. {reason}\n"
@@ -281,7 +281,7 @@ class AccountMenu:
         if status == "review" and pseudo:
             self.reviewed.add(_account_label_key(pseudo))
         if status == "empty" and pseudo:
-            runtime.log.info("Profil instagram %s n'a aucune tâche disponible.", pseudo)
+            runtime.log.info("Profil %s n'a aucune tâche disponible.", pseudo)
             return
         reason = {
             "empty": "aucune tâche disponible auprès du service de tâches",
@@ -289,7 +289,7 @@ class AccountMenu:
             "flagged": "compte signalé par le service de tâches",
         }.get(status)
         if reason:
-            reference = f"Profil instagram {pseudo}" if pseudo else self._references.get(key, "Compte Instagram")
+            reference = f"Profil {pseudo}" if pseudo else self._references.get(key, "Compte")
             runtime.log.info("%s, %s.", reference, reason)
 
     def remember(self, labels: Iterable[str], profiles: dict[str, str]) -> None:
