@@ -22,7 +22,7 @@ from .proofs import _requests_proof
 from .storage import _discard_follow, _pending_account, db_new_skip, db_new_task
 
 
-def _resume_follow(recent, profiles, reviewed=()):
+def _resume_follow(recent, profiles, reviewed=(), *, defer_skip=False):
     """Une relance du menu ou une image sans légende peut masquer le Follow encore ouvert."""
     reminder = False
     for i, msg in enumerate(recent):  # du plus récent au plus ancien
@@ -56,7 +56,7 @@ def _resume_follow(recent, profiles, reviewed=()):
                     return None
                 if label in profiles and db_new_task(msg.id, urls[0], "follow", account=profiles[label]):
                     return msg, label
-            if reminder and db_new_skip(msg.id, urls[0], "follow"):
+            if reminder and (defer_skip or db_new_skip(msg.id, urls[0], "follow")):
                 return msg, None
         break
     return None
@@ -66,7 +66,7 @@ def _harvested_tasks(messages, profiles, account_menu):
     """Tâches déjà poussées par le distributeur pendant la navigation, avec leur compte."""
     label = account_menu.last_chosen if account_menu else ""
     key = _account_label_key(label)
-    if not label or key not in profiles:
+    if not label or key not in profiles or key in account_menu.reviewed:
         return None
     tasks = [msg for msg in messages or [] if extract_task_urls(msg)]
     return (tasks, label) if tasks else None
@@ -86,7 +86,14 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     if account_blocked(runtime.SELECTED_ACCOUNT):
         runtime.SELECTED_ACCOUNT = None
     if runtime.RUN_ACTIVE and domain == "instagram.com":
-        pending = _resume_follow(recent, profiles, reviewed)
+        deferred = bool(account_menu and account_menu.deferred)
+        pending = _resume_follow(recent, profiles, reviewed, defer_skip=deferred)
+        if pending and pending[1] is None and deferred:
+            # Récupérer aussi les anciens profils avant d'abandonner un rappel en cours.
+            await account_menu.find_more(profiles, all_profiles=True)
+            if runtime.STOP_REQUESTED:
+                return ([], [], []), "", []
+            pending = _resume_follow(recent, profiles, reviewed)
         if pending:
             msg, label = pending
             if label is None:
@@ -163,6 +170,8 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
                  and step2 and _is_account_prompt(step2[-1])))
     candidates = _matching_accounts(available, profiles, domain, menu=account_menu,
                                     previous=previous_candidates if reuse else None)
+    if available and not candidates and account_menu and await account_menu.find_more(profiles):
+        candidates = _matching_accounts(available, profiles, domain, menu=account_menu)
     excluded = {_account_label_key(label) for label in exclude_labels}
     if runtime.RUN_ACTIVE and len(candidates) > 1:
         if not excluded:

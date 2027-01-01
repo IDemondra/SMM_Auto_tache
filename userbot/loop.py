@@ -93,6 +93,8 @@ async def _run_steps(steps, entity, account_target: int, account_menu: AccountMe
         if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
             break
         before = runtime.RUN_DONE
+        if extract_task_urls(step):
+            account_menu.announce()
         result = await runtime.on_message(step, account=runtime.SELECTED_ACCOUNT)
         if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
             break
@@ -140,13 +142,14 @@ async def _next_round(reason: str, tried: set[str], profiles: dict[str, str],
             runtime.RUN_BROWSER.set_profiles(profiles)
 
 
-async def _automation_loop(controller: int) -> None:
+async def _automation_loop(controller: int, start_sent: asyncio.Event | None = None) -> None:
     """Boucle précise : RUN_TARGET tâches exactement, ou sans limite si RUN_TARGET vaut 0."""
     from telethon.errors import FloodWaitError
 
     runtime.RUN_BY_ACCOUNT.clear()
     tried: set[str] = set()
-    retry = []
+    started = runtime.time.monotonic()
+    navigating = False
     continuation = []
     last_candidates = []
     reason = "Aucune nouvelle tâche reçue chez le distributeur."
@@ -155,15 +158,16 @@ async def _automation_loop(controller: int) -> None:
         entity = runtime.DISTRIBUTOR_ENTITY or runtime.DISTRIBUTOR_ID
         if runtime.CLIENT is None or entity is None:
             return
+        account_menu = AccountMenu()
+        runtime.RUN_MENU = account_menu
+        retry = account_menu.retry
         domain = _network_domain()
         limit = runtime.CFG.get("instagram_tasks_per_account", 0) if domain == "instagram.com" else 0
         account_target = 0
         async with runtime.TASK_LOCK:
-            profiles = await runtime._rotation_profiles(domain, retry=retry)
+            profiles = await runtime._rotation_profiles(domain, retry=retry, menu=account_menu)
         runtime.RUN_BROWSER = automation.TaskBrowser(profiles)
         runtime.BLOCKED_ACCOUNTS.clear()
-        await runtime._send_state_sync(controller)
-        account_menu = AccountMenu()
         while runtime.RUN_ACTIVE and not runtime.STOP_REQUESTED and (not runtime.RUN_TARGET or runtime.RUN_DONE < runtime.RUN_TARGET):
             _require_access()
             if runtime.BLOCKED_ACCOUNTS:
@@ -172,7 +176,11 @@ async def _automation_loop(controller: int) -> None:
                         del profiles[label]
                 runtime.RUN_BROWSER.set_profiles(profiles)
                 runtime.BLOCKED_ACCOUNTS.clear()
-            if domain == "instagram.com" and not profiles:
+            if not runtime.GUARD.paused and profiles.keys() <= runtime.FLAGGED_ACCOUNTS:
+                await account_menu.find_more(profiles)
+                if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
+                    break
+            if domain == "instagram.com" and not profiles and not account_menu.deferred:
                 if not retry:
                     reason = _NO_AVAILABLE_ACCOUNT
                     break
@@ -190,6 +198,9 @@ async def _automation_loop(controller: int) -> None:
                 except Exception as error:
                     runtime.log.warning("Vérification différée (%s)", type(error).__name__)
                 continue
+            if not navigating:
+                runtime.log.info("Navigation SMM après %.1f s.", runtime.time.monotonic() - started)
+                navigating = True
             if continuation:
                 prompts, steps, chosen, candidates = [], continuation, "", []
                 continuation = []
@@ -217,7 +228,12 @@ async def _automation_loop(controller: int) -> None:
                     continue
                 reason = _NO_AVAILABLE_ACCOUNT
                 break
+            if started is not None and any(extract_task_urls(msg) for msg in steps):
+                runtime.log.info("Première tâche SMM reçue après %.1f s.", runtime.time.monotonic() - started)
+                started = None
             if chosen:
+                if not tried:
+                    account_menu.announced = ""
                 deja = _account_label_key(chosen) in tried
                 account_menu.last_chosen, last_candidates = chosen, candidates
                 tried.add(_account_label_key(chosen))
@@ -237,7 +253,7 @@ async def _automation_loop(controller: int) -> None:
             continuation = await _run_steps(steps, entity, account_target, account_menu)
             if not chosen and steps and not continuation:
                 chosen = account_menu.last_chosen
-            if runtime.GUARD.paused or account_blocked(runtime.SELECTED_ACCOUNT):
+            if runtime.GUARD.paused or (account_blocked(runtime.SELECTED_ACCOUNT) and not account_menu.awaiting_choice):
                 continuation = []
                 runtime.SELECTED_ACCOUNT = None
                 continue
@@ -252,6 +268,8 @@ async def _automation_loop(controller: int) -> None:
             candidates = candidates or last_candidates
             labels = {_account_label_key(label) for label in candidates}
             if labels and labels <= tried | account_menu.reviewed:
+                if await account_menu.find_more(profiles):
+                    continue
                 if labels <= account_menu.reviewed and not retry and not (profiles.keys() & runtime.FLAGGED_ACCOUNTS):
                     reason = _NO_AVAILABLE_ACCOUNT
                     break
@@ -263,12 +281,16 @@ async def _automation_loop(controller: int) -> None:
         raise
     finally:
         stopped = runtime.STOP_REQUESTED
+        runtime.RUN_MENU = None
         if runtime.RUN_BROWSER is not None:
             await runtime.RUN_BROWSER.close()
             runtime.RUN_BROWSER = None
         runtime.RUN_ACTIVE = False
         runtime.SELECTED_ACCOUNT = None
         if runtime.CLIENT is not None and not cancelled:
+            # La navigation peut démarrer immédiatement. Seul le bilan doit attendre l’annonce de départ.
+            if start_sent is not None:
+                await start_sent.wait()
             # Le bot construit le clavier du bilan avec le dernier état reçu.
             await runtime._send_state_sync(controller)
         if not cancelled:

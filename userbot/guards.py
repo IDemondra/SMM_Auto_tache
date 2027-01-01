@@ -212,9 +212,11 @@ def account_blocked(key: str | None) -> bool:
         return False
     if key in runtime.BLOCKED_ACCOUNTS:
         return True
+    users = getattr(runtime.RUN_BROWSER, "_users", {})
+    if runtime.RUN_MENU and users.get(key) in runtime.RUN_MENU.reviewed:
+        return True
     if not runtime.FLAGGED_ACCOUNTS:
         return False
-    users = getattr(runtime.RUN_BROWSER, "_users", {})
     if key in users:
         return users[key] in runtime.FLAGGED_ACCOUNTS
     profile = automation.find_login_profile("instagram.com", runtime.CFG, account=key) or {}

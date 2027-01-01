@@ -291,18 +291,52 @@ _INSTAGRAM_VIEWER = r"""() => {
 }"""
 
 
+def verified_profile_label(prof: dict) -> str:
+    """Un nom confirmé à la connexion peut servir au menu avant d’ouvrir Chromium."""
+    if prof.get("session_verified") is not True or not prof.get("user_data_dir"):
+        return ""
+    name = str(prof.get("account") or "").strip().lstrip("@")
+    if not re.fullmatch(r"[A-Za-z0-9_.]{1,30}", name) or re.fullmatch(r"compte\d+", name, re.IGNORECASE):
+        return ""
+    return name
+
+
+async def read_instagram_viewer(page) -> str:
+    """Lire le compte connecté dans un onglet réservé à la vérification."""
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+    try:
+        response = await page.goto("https://www.instagram.com/accounts/edit/",
+                                   wait_until="domcontentloaded", timeout=15000)
+    except PlaywrightTimeout:
+        raise InstagramLookupError("La page du profil ne s’est pas chargée en 15 secondes.") from None
+    if not response:
+        raise InstagramLookupError("La page du profil ne répond pas.")
+    await check_instagram_page(page)
+    if not response.ok:
+        raise InstagramLookupError(f"Instagram a répondu avec le code HTTP {response.status}.")
+    if urlparse(page.url).path.rstrip("/") != "/accounts/edit":
+        raise InstagramSessionChallenge("Instagram a redirigé vers une autre page.")
+    try:
+        handle = await page.wait_for_function(_INSTAGRAM_VIEWER, polling=200, timeout=5000)
+    except PlaywrightTimeout:
+        await check_instagram_page(page)
+        raise InstagramLookupError("Le pseudo n’est pas apparu en 5 secondes.") from None
+    await check_instagram_page(page)
+    username = await handle.json_value()
+    if not isinstance(username, str) or not re.fullmatch(r"[A-Za-z0-9_.]{1,30}", username):
+        raise InstagramLookupError("Le pseudo lu sur Instagram est invalide.")
+    return username
+
+
 async def instagram_username(prof: dict, *, cfg: dict, base: Path, strict: bool = False) -> str:
     """Lit uniquement le pseudo du compte actif sur la page d’édition du profil."""
-    def unavailable(reason: str, *, retryable: bool = True) -> str:
-        if strict:
-            raise InstagramLookupError(reason, retryable=retryable)
-        return ""
-
     if not runtime.profile_session_cookie_names(prof, base, strict=strict):
-        return unavailable("Aucune session Instagram détectée.", retryable=False)
+        if strict:
+            raise InstagramLookupError("Aucune session Instagram détectée.", retryable=False)
+        return ""
     launch_kw = _launch_kw(cfg)
     from playwright.async_api import Error as PlaywrightError
-    from playwright.async_api import TimeoutError as PlaywrightTimeout
     from playwright.async_api import async_playwright
 
     data_dir = prof.get("user_data_dir")
@@ -316,30 +350,13 @@ async def instagram_username(prof: dict, *, cfg: dict, base: Path, strict: bool 
             failure = "Impossible de charger la session Instagram."
             await runtime._load_cookies(page, prof, base)
             failure = "Impossible de charger la page du profil Instagram."
-            try:
-                response = await page.goto("https://www.instagram.com/accounts/edit/",
-                                           wait_until="domcontentloaded", timeout=15000)
-            except PlaywrightTimeout:
-                return unavailable("La page du profil ne s’est pas chargée en 15 secondes.")
-            if not response:
-                return unavailable("La page du profil ne répond pas.")
-            await check_instagram_page(page)
-            path = urlparse(page.url).path.rstrip("/")
-            if not response.ok:
-                return unavailable(f"Instagram a répondu avec le code HTTP {response.status}.")
-            if path != "/accounts/edit":
-                raise InstagramSessionChallenge("Instagram a redirigé vers une autre page.")
-            failure = "Lecture du pseudo interrompue dans le navigateur."
-            try:
-                handle = await page.wait_for_function(_INSTAGRAM_VIEWER, polling=200, timeout=5000)
-            except PlaywrightTimeout:
-                await check_instagram_page(page)
-                return unavailable("Le pseudo n’est pas apparu en 5 secondes.")
-            await check_instagram_page(page)
-            username = await handle.json_value()
-            if not isinstance(username, str) or not re.fullmatch(r"[A-Za-z0-9_.]{1,30}", username):
-                return unavailable("Le pseudo lu sur Instagram est invalide.")
-            return username
+            return await read_instagram_viewer(page)
+        except InstagramSessionChallenge:
+            raise
+        except InstagramLookupError:
+            if strict:
+                raise
+            return ""
         except PlaywrightError:
             if not strict:
                 raise

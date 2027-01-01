@@ -5,7 +5,7 @@ import sqlite3
 
 from .. import automation, comments
 from .. import userbot as runtime
-from ..messages import SMM_TASK_TYPES
+from ..messages import SMM_TASK_TYPES, distributor_account_status
 from .accounts import (
     _account_buttons,
     _account_key_for,
@@ -52,6 +52,14 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
     text = comments.message_text(msg) or getattr(msg, "caption", None) or ""
     if getattr(msg, "out", False) or comments.standalone_text(msg) or runtime.flagged_account(text):
         return
+    # Un reçu peut porter le clavier de la tâche précédente. Il ne confirme jamais une preuve.
+    if runtime._COMPLETION_RECEIPT_RE.match(text):
+        return
+    if distributor_account_status(text) == "review":
+        menu = runtime.RUN_MENU
+        if menu and menu.last_chosen and distributor_account_status(text, menu.last_chosen) == "review":
+            menu.report_status(runtime.SELECTED_ACCOUNT, "review", menu.last_chosen)
+        return
     urls = extract_task_urls(msg)
     if runtime.DRY_RUN:
         for url in urls:
@@ -80,7 +88,7 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
             # COMPLETE_PENDING non vide = preuve Follow déjà envoyée, ce ❌ est un doublon.
             return await _back_after_proof(msg)
         return
-    if not urls and runtime.COMPLETE_PENDING and runtime.CLIENT is not None:
+    if not urls and runtime.COMPLETE_PENDING and runtime.CLIENT is not None and not _is_account_prompt(msg):
         index = _button_index(msg, runtime.COMPLETE_WORDS)
         if index is not None or proof_saved:
             reply = getattr(msg, "reply_to_msg_id", None)
@@ -91,6 +99,9 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
                 key = next((k for k in keys if reply in (k[1], runtime.COMPLETE_PENDING[k].upload_id)), None)
             if key is not None:
                 pending = runtime.COMPLETE_PENDING.pop(key)
+                if runtime.RUN_MENU and _account_label_key(pending.username) in runtime.RUN_MENU.reviewed:
+                    _discard_follow(key[1])
+                    return
                 try:
                     if index is not None:
                         await _send_task_action(msg.click, index)

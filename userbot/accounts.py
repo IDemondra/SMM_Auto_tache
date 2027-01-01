@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import os
+import random
 import re
 from collections.abc import Iterable
 from pathlib import Path
 
 from .. import automation, comments
 from .. import userbot as runtime
-from ..automation.profiles import InstagramLookupError
+from ..automation.profiles import InstagramLookupError, verified_profile_label
 from ..messages import SMM_AUTH_NETWORKS
 from .guards import notify_owner
 from .parsing import _flatten_buttons
@@ -71,14 +72,26 @@ def _account_buttons(msg) -> list[str]:
             and label.casefold() not in ("back", "retour", "vip", "transfer")]
 
 
-async def _rotation_profiles(domain: str | None, *,
+async def _rotation_profiles(domain: str | None, *, menu: AccountMenu | None = None,
                              retry: list[tuple[int, dict]] | None = None) -> dict[str, str]:
     """Associe les pseudos du distributeur aux profils navigateur locaux."""
     labels: dict[str, str] = {}
     if not domain:
         return labels
-    profiles = automation.profiles_for_domain(domain, runtime.CFG)
-    await _identify_profiles(domain, enumerate(profiles, 1), labels, retry)
+    profiles = list(enumerate(automation.profiles_for_domain(domain, runtime.CFG), 1))
+    if menu and domain == "instagram.com" and not os.getenv("SMM_ACCOUNT_USERNAME", "").strip():
+        # Différer les ouvertures de Chromium, sans deviner le pseudo des anciennes sessions.
+        ready = []
+        for number, prof in profiles:
+            if (prof.get("session_verified") is not False and not _saved_label(domain, prof)
+                    and (prof.get("user_data_dir") or prof.get("cookies_file"))):
+                menu.deferred.append((number, prof))
+            else:
+                ready.append((number, prof))
+        if len(menu.deferred) > 1:
+            random.shuffle(menu.deferred)
+        profiles = ready
+    await _identify_profiles(domain, profiles, labels, retry)
     return labels
 
 
@@ -117,10 +130,15 @@ async def pause_instagram(prof: dict, error: automation.InstagramSessionChalleng
         await runtime._send_state_sync(runtime.CONTROLLER_ID)
 
 
+def _saved_label(domain: str, prof: dict) -> str:
+    label = str(prof.get("distributor_label") or "").strip()
+    return label or (verified_profile_label(prof) if domain == "instagram.com" and runtime.RUN_ACTIVE else "")
+
+
 async def _profile_label(domain: str, prof: dict) -> str:
     if prof.get("session_verified") is False:
         raise InstagramLookupError("Instagram n’a pas confirmé le compte. Reconnecte-le dans Chromium.", retryable=False)
-    label = str(prof.get("distributor_label") or "").strip()
+    label = _saved_label(domain, prof)
     if domain == "instagram.com" and (prof.get("user_data_dir") or prof.get("cookies_file")):
         if not label:
             username = await automation.instagram_username(prof, cfg=runtime.CFG, base=runtime.BASE, strict=True)
@@ -215,18 +233,48 @@ class AccountMenu:
     """Conserve le clavier et les comptes en vérification pour la durée de la série."""
 
     def __init__(self):
+        self.deferred: list[tuple[int, dict]] = []
+        self.retry: list[tuple[int, dict]] = []
         self.offered: list[str] = []
         self.reviewed: set[str] = set()
         self.last_chosen = ""
+        self.announced = ""
         self._ignored: dict[str, str] = {}
         self._references = {
             automation.profile_key(prof): _profile_reference(number, prof)
             for number, prof in enumerate(automation.profiles_for_domain("instagram.com", runtime.CFG), 1)
         }
 
+    async def find_more(self, profiles: dict[str, str], *, all_profiles: bool = False) -> bool:
+        """Vérifier les profils différés jusqu'au prochain compte utilisable sur le clavier."""
+        if not self.deferred or runtime.STOP_REQUESTED:
+            return False
+        offered = {_account_label_key(label) for label in self.offered}
+        known = set(profiles)
+        found = False
+        async with runtime.TASK_LOCK:
+            # Éviter de garder deux instances de Chromium en mémoire sur le téléphone.
+            await runtime.RUN_BROWSER.close()
+            while self.deferred and not runtime.STOP_REQUESTED:
+                await _identify_profiles("instagram.com", [self.deferred.pop(0)], profiles, self.retry)
+                added = profiles.keys() - known - runtime.FLAGGED_ACCOUNTS - self.reviewed
+                found = bool(added & offered if offered else added)
+                if not all_profiles and found:
+                    break
+            runtime.RUN_BROWSER.set_profiles(profiles)
+        if self.offered:
+            self.remember(self.offered, profiles)
+        return found
+
     @property
     def awaiting_choice(self) -> bool:
         return _account_label_key(self.last_chosen) in self.reviewed
+
+    def announce(self) -> None:
+        label = self.last_chosen.strip().lstrip("@")
+        if label and self.announced != label.casefold() and not self.awaiting_choice:
+            runtime.log.info("Profil %s", label)
+            self.announced = label.casefold()
 
     def report_status(self, key: str | None, status: str, label: str = "") -> None:
         pseudo = label.strip().lstrip("@")

@@ -6,7 +6,14 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from .. import automation as runtime
 from ..config.paths import profile_path
 from .chromium import _context_kw, _launch_kw, _window_size
-from .profiles import _INSTAGRAM_VIEWER, InstagramSessionChallenge, instagram_session_issue, profile_key
+from .profiles import (
+    _INSTAGRAM_VIEWER,
+    InstagramSessionChallenge,
+    instagram_session_issue,
+    profile_key,
+    read_instagram_viewer,
+    verified_profile_label,
+)
 
 
 async def _dismiss_interstitial(page) -> None:
@@ -31,6 +38,7 @@ class TaskBrowser:
         self._stack = AsyncExitStack()
         self._page = None
         self._key = None
+        self._verified_key = None
         self.set_profiles(profiles)
         self._observed = {}
 
@@ -38,22 +46,30 @@ class TaskBrowser:
         self._users = {key: name for name, key in profiles.items()}
 
     async def check_user(self, prof):
-        # Certaines pages ne publient pas le pseudo. Le profil et la session restent obligatoires.
         issue = instagram_session_issue(self._page.url)
         if issue:
             raise InstagramSessionChallenge(issue)
+        key = profile_key(prof)
+        alias = str(prof.get("distributor_label") or "").strip()
         viewer = await self._page.evaluate(_INSTAGRAM_VIEWER)
         if not viewer:
-            return
-        key = profile_key(prof)
+            if self._verified_key == key or alias or not verified_profile_label(prof):
+                return
+            # Un pseudo repris du menu doit être confirmé avant la première action de cette session.
+            check = await self._page.context.new_page()
+            try:
+                viewer = await read_instagram_viewer(check)
+            finally:
+                await check.close()
         expected = self._users[key]
-        if prof.get("distributor_label"):
+        if alias:
             expected = self._observed.setdefault(key, viewer)
         if viewer.casefold() != expected.casefold():
             raise RuntimeError("Le compte Instagram actif a changé. Vérifie le profil avant de reprendre.")
+        self._verified_key = key
 
     async def close(self):
-        self._page = self._key = None
+        self._page = self._key = self._verified_key = None
         try:
             await self._stack.aclose()
         except Exception as error:

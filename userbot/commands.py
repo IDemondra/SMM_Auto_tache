@@ -60,6 +60,7 @@ async def control_automation(command: str, controller: int) -> None:
             "Aucune tâche n’a démarré.\n"
             "Pour lancer des tâches : règle SMM_DRY_RUN=false dans smm/data/.env, puis relance python -m smm.")
         return
+    start_sent = None
     if runtime.AUTOMATION_TASK is not None and not runtime.AUTOMATION_TASK.done():
         reply = (f"⏳ Automatisation déjà en cours, sans limite. Tâches validées · {runtime.RUN_DONE}. Touche ⏹ Stop pour arrêter."
                  if not runtime.RUN_TARGET else
@@ -74,13 +75,18 @@ async def control_automation(command: str, controller: int) -> None:
         runtime.SELECTED_ACCOUNT = None
         runtime.RUN_ACTIVE = True
         runtime.STOP_REQUESTED = False
-        runtime.AUTOMATION_TASK = asyncio.create_task(runtime._automation_loop(controller))
+        start_sent = asyncio.Event()
+        runtime.AUTOMATION_TASK = asyncio.create_task(runtime._automation_loop(controller, start_sent))
         reply = ("▶ Automatisation commencée sans objectif.\n"
                  "⏹ Stop pour l’arrêter."
                  if not count else
                  f"▶ Automatisation commencée. Arrêt après {count} tâche{'s' if count > 1 else ''} validée{'s' if count > 1 else ''}.")
-    await runtime._send_state_sync(controller)
-    await runtime._send_controller_notice(runtime.CLIENT, controller, reply)
+    try:
+        await runtime._send_state_sync(controller)
+        await runtime._send_controller_notice(runtime.CLIENT, controller, reply)
+    finally:
+        if start_sent is not None:
+            start_sent.set()
 
 
 def _legacy_command(text: str) -> str:
