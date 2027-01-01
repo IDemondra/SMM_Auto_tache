@@ -90,12 +90,19 @@ def last_task_profile():
 
 
 def _mark_validated(key, action: str) -> None:
-    """La réservation protège des doublons. Seule la validation alimente les statistiques."""
+    """La réservation protège des doublons. Seule la validation alimente les statistiques.
+
+    À chaque validation, les lignes live: au-delà des 200 plus récentes sont supprimées :
+    la reprise ne consulte que les messages récents déjà traités.
+    """
     distributor, message_id, url = key
     try:
         with closing(sqlite3.connect(runtime.DB_PATH)) as db, db:
             db.execute("UPDATE seen SET action=? WHERE key=?",
                        (action, f"live:{distributor}:{message_id}:{url}"))
+            db.execute(
+                "DELETE FROM seen WHERE key GLOB 'live:*' AND rowid NOT IN "
+                "(SELECT rowid FROM seen WHERE key GLOB 'live:*' ORDER BY rowid DESC LIMIT 200)")
     except sqlite3.Error as error:
         runtime.log.warning("Statistiques non enregistrées (%s)", type(error).__name__)
 
