@@ -62,6 +62,16 @@ def _resume_follow(recent, profiles, reviewed=()):
     return None
 
 
+def _harvested_tasks(messages, profiles, account_menu):
+    """Tâches déjà poussées par le distributeur pendant la navigation, avec leur compte."""
+    label = account_menu.last_chosen if account_menu else ""
+    key = _account_label_key(label)
+    if not label or key not in profiles:
+        return None
+    tasks = [msg for msg in messages or [] if extract_task_urls(msg)]
+    return (tasks, label) if tasks else None
+
+
 async def _navigate(client, entity, network: str, timeout: float, interval: float, exclude_labels,
                     profiles=None, previous_candidates=(), account_menu=None):
     if runtime.DRY_RUN:
@@ -90,10 +100,15 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     # Un reçu tardif ne change pas le clavier actif du distributeur.
     incoming = [msg for msg in recent if not getattr(msg, "out", False)
                 and not runtime._COMPLETION_RECEIPT_RE.match(comments.message_text(msg))]
-    if runtime.RUN_ACTIVE and runtime.SELECTED_ACCOUNT and runtime.LAST_TASK:
-        queued = [msg for msg in reversed(incoming) if msg.id > runtime.LAST_TASK[1] and extract_task_urls(msg)]
-        if queued:
-            return ([], [], queued), "", []
+    if runtime.RUN_ACTIVE and runtime.LAST_TASK:
+        queued_account = runtime.SELECTED_ACCOUNT
+        if not queued_account and account_menu is not None:
+            queued_account = profiles.get(_account_label_key(account_menu.last_chosen))
+        if queued_account:
+            queued = [msg for msg in reversed(incoming) if msg.id > runtime.LAST_TASK[1] and extract_task_urls(msg)]
+            if queued:
+                runtime.SELECTED_ACCOUNT = queued_account
+                return ([], [], queued), "", []
     runtime.SELECTED_ACCOUNT = None
     step1, step2 = [], []
     current_network = None
@@ -118,12 +133,22 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     else:
         if latest_status != "empty":
             step1 = await runtime.test_click(client, entity, timeout, interval)
+            harvested = _harvested_tasks(step1, profiles, account_menu)
+            if harvested:
+                tasks, label = harvested
+                runtime.SELECTED_ACCOUNT = profiles[_account_label_key(label)]
+                return (([], [], tasks), label, list(previous_candidates))
         if step1 and _is_account_prompt(step1[-1]):
             step1, step2 = [], step1
         elif step1 or latest_status == "empty":
             step2 = await runtime.send_and_wait(client, entity, network.title(), timeout, interval)
             current_network = domain
 
+    harvested = _harvested_tasks(step2, profiles, account_menu)
+    if harvested:
+        tasks, label = harvested
+        runtime.SELECTED_ACCOUNT = profiles[_account_label_key(label)]
+        return ((step1, step2, tasks), label, list(previous_candidates))
     await _process_flagged(step1 + step2)
     if runtime.GUARD.paused:
         return ([], [], []), "", []

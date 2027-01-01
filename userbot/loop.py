@@ -24,10 +24,12 @@ from .storage import _discard_follow
 
 async def _task_replies(entity, after: int, before_proof: int | None,
                         account_menu: AccountMenu | None = None) -> list | None:
-    """Attend la tâche suivante ou l’annonce de fin, sans renvoyer le menu Tasks."""
+    """Attend la tâche suivante ou l’annonce de fin; après un silence, relance Tasks une fois."""
     deadline = runtime.time.monotonic() + (120 if before_proof is not None else 20)
     tasks = []
     no_tasks = False
+    idle = 0
+    pressed = False
     chosen = account_menu.last_chosen if account_menu else ""
     while not runtime.STOP_REQUESTED and (not runtime.RUN_TARGET or runtime.RUN_DONE < runtime.RUN_TARGET) \
             and runtime.time.monotonic() < deadline:
@@ -35,10 +37,12 @@ async def _task_replies(entity, after: int, before_proof: int | None,
         if runtime.GUARD.paused or account_blocked(runtime.SELECTED_ACCOUNT):
             return []
         proof_failed = False
+        new_seen = False
         for msg in reversed(recent):
             if getattr(msg, "out", False) or msg.id <= after:
                 continue
             after = msg.id
+            new_seen = True
             if extract_task_urls(msg):
                 tasks.append(msg)
             else:
@@ -51,8 +55,35 @@ async def _task_replies(entity, after: int, before_proof: int | None,
                     proof_failed = True
         if before_proof is not None and proof_failed:
             return tasks
-        if (tasks or no_tasks) and (before_proof is None or runtime.RUN_DONE > before_proof):
+        if (tasks or (before_proof is not None and no_tasks)) and \
+                (before_proof is None or runtime.RUN_DONE > before_proof):
             return tasks
+        if before_proof is None and not pressed:
+            idle = idle + 1 if not new_seen else 0
+            if idle >= 3:
+                pressed = True
+                # Le distributeur peut ne pousser la tâche suivante qu'après un appui sur Tasks.
+                try:
+                    replies = await runtime.send_and_wait(runtime.CLIENT, entity, "📝Tasks📝", 20, 1)
+                except Exception as error:
+                    runtime.log.warning("Relance Tasks sans réponse (%s)", type(error).__name__)
+                    replies = []
+                for msg in replies or []:
+                    if getattr(msg, "id", 0) > after:
+                        after = msg.id
+                    if extract_task_urls(msg):
+                        tasks.append(msg)
+                    else:
+                        status = distributor_account_status(comments.message_text(msg), chosen)
+                        if status == "review" and account_menu and chosen:
+                            account_menu.report_status(runtime.SELECTED_ACCOUNT, status, chosen)
+                            return []
+                        no_tasks = no_tasks or bool(status)
+                if tasks:
+                    return tasks
+                if no_tasks and replies:
+                    return []
+                continue
         if not runtime.RUN_TARGET or runtime.RUN_DONE < runtime.RUN_TARGET:
             await runtime._sleep_poll(runtime.POLL_INTERVAL)
     return tasks or None
@@ -209,10 +240,14 @@ async def _automation_loop(controller: int) -> None:
                 reason = _NO_AVAILABLE_ACCOUNT
                 break
             if chosen:
+                deja = _account_label_key(chosen) in tried
                 account_menu.last_chosen, last_candidates = chosen, candidates
                 tried.add(_account_label_key(chosen))
                 # Un passage par compte et par tour, y compris les tâches reçues sans repasser par le menu.
-                account_target = runtime.RUN_DONE + limit if limit else 0
+                if limit and not deja:
+                    account_target = runtime.RUN_DONE + limit
+                elif not limit:
+                    account_target = 0
                 unavailable = next((status for msg in steps
                                     if (status := distributor_account_status(comments.message_text(msg), chosen))), None)
                 if unavailable:
