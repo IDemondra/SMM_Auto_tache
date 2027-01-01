@@ -140,6 +140,7 @@ STOP_REQUESTED = False
 AUTOMATION_TASK = None
 RUN_BROWSER: automation.TaskBrowser | None = None
 RUN_MENU = None  # Même sélection pour la boucle et les alertes reçues en direct.
+LIVE_REPLIES = None  # Disponible uniquement quand l'écoute du distributeur est installée.
 POLL_INTERVAL = 2.0  # Espacement minimal entre deux lectures d'historique ; relevé après un ralentissement Telegram.
 LAST_HISTORY_CALL = 0.0
 SHUTDOWN_TASK: asyncio.Task[bool] | None = None

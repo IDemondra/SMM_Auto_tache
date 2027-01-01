@@ -17,8 +17,9 @@ from .accounts import (
 )
 from .delivery import _note_flood_wait, _require_access, _skip_task
 from .guards import _process_flagged, account_blocked
-from .history import guarded_history
+from .history import guarded_history, live_replies
 from .parsing import extract_task_urls
+from .resume import ResumeUnavailable
 from .storage import _discard_follow
 
 
@@ -29,13 +30,15 @@ async def _task_replies(entity, after: int, before_proof: int | None,
     tasks = []
     no_tasks = False
     chosen = account_menu.last_chosen if account_menu else ""
+    live = live_replies(runtime.CLIENT)
     while not runtime.STOP_REQUESTED and (not runtime.RUN_TARGET or runtime.RUN_DONE < runtime.RUN_TARGET) \
             and runtime.time.monotonic() < deadline:
         # Le reste du lot est déjà en ordre chronologique et peut sortir de l’historique.
         if pending:
             messages, pending = pending, ()
         else:
-            messages = reversed(await guarded_history(runtime.CLIENT, entity, 12))
+            wait = min(runtime.POLL_INTERVAL, deadline - runtime.time.monotonic())
+            messages = reversed(await guarded_history(runtime.CLIENT, entity, 12, live_after=after, wait=wait))
         if runtime.GUARD.paused or account_blocked(runtime.SELECTED_ACCOUNT):
             return []
         proof_failed = False
@@ -60,7 +63,7 @@ async def _task_replies(entity, after: int, before_proof: int | None,
         if (tasks or empty_before_poll or (before_proof is not None and no_tasks)) and \
                 (before_proof is None or runtime.RUN_DONE > before_proof):
             return tasks
-        if not runtime.RUN_TARGET or runtime.RUN_DONE < runtime.RUN_TARGET:
+        if not live and (not runtime.RUN_TARGET or runtime.RUN_DONE < runtime.RUN_TARGET):
             await runtime._sleep_poll(runtime.POLL_INTERVAL)
     return tasks or None
 
@@ -159,6 +162,8 @@ async def _automation_loop(controller: int, start_sent: asyncio.Event | None = N
         if runtime.CLIENT is None or entity is None:
             return
         account_menu = AccountMenu()
+        if runtime.LIVE_REPLIES:
+            runtime.LIVE_REPLIES.clear()
         runtime.RUN_MENU = account_menu
         retry = account_menu.retry
         domain = _network_domain()
@@ -209,6 +214,9 @@ async def _automation_loop(controller: int, start_sent: asyncio.Event | None = N
                     (_, prompts, steps), chosen, candidates = await runtime._navigate(
                         runtime.CLIENT, entity, runtime.NETWORK, 20, 1, tried, profiles=profiles,
                         previous_candidates=last_candidates, account_menu=account_menu)
+                except ResumeUnavailable as error:
+                    reason = str(error)
+                    break
                 except FloodWaitError as error:
                     runtime.SELECTED_ACCOUNT = None
                     _note_flood_wait(error.seconds)
@@ -282,6 +290,8 @@ async def _automation_loop(controller: int, start_sent: asyncio.Event | None = N
     finally:
         stopped = runtime.STOP_REQUESTED
         runtime.RUN_MENU = None
+        if runtime.LIVE_REPLIES:
+            runtime.LIVE_REPLIES.clear()
         if runtime.RUN_BROWSER is not None:
             await runtime.RUN_BROWSER.close()
             runtime.RUN_BROWSER = None

@@ -15,10 +15,22 @@ from ..config import configure_console, load_config
 from ..config.paths import prepare_data
 from ..messages import SMM_ACTIONS, SMM_REVOKED
 from .delivery import _console_text
+from .history import LiveReplies
 from .navigation import test_navigation
 from .parsing import _flatten_buttons, extract_task_urls
 from .relay import _report_distributor_missing
 from .storage import db_init_seen
+
+
+async def _receive_distributor_message(msg):
+    """Terminer le traitement des alertes et preuves avant de réveiller la boucle."""
+    menu = runtime.RUN_MENU
+    if runtime.RUN_ACTIVE and extract_task_urls(msg):
+        await runtime._process_flagged([msg])
+    else:
+        await runtime.on_message(msg)
+    if menu and menu is runtime.RUN_MENU and runtime.RUN_ACTIVE and runtime.LIVE_REPLIES:
+        runtime.LIVE_REPLIES.add(msg)
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -227,6 +239,7 @@ async def listen(entity) -> None:
         # Les tâches créées hors des gestionnaires Telethon survivent à sa déconnexion.
         runtime.STOP_REQUESTED = True
         runtime.RUN_ACTIVE = False
+        runtime.LIVE_REPLIES = None
         runtime.ACCESS = None
         access.deadline = 0
         tasks = [t for t in (monitor, revoked, session, controls, runtime.AUTOMATION_TASK, runtime.AUTH_TASK, *handlers)
@@ -286,13 +299,11 @@ async def _run_session(entity, access: CompanionAccess, handlers: set) -> None:
         if access.active and runtime.SHUTDOWN_TASK is None:
             handlers.add(asyncio.current_task())
             try:
-                if runtime.RUN_ACTIVE and extract_task_urls(event.message):
-                    await runtime._process_flagged([event.message])
-                else:
-                    await runtime.on_message(event.message)
+                await _receive_distributor_message(event.message)
             finally:
                 handlers.discard(asyncio.current_task())
 
+    runtime.LIVE_REPLIES = LiveReplies()
     runtime.log.info("Écoute des tâches — dry_run=%s auto_navigate=%s réseau=%s",
              runtime.DRY_RUN, runtime.AUTO_NAVIGATE, runtime.NETWORK)
     # Conserver la connexion pour signaler la fermeture avant la déconnexion de main().

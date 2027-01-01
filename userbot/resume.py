@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from .. import comments
+from .. import automation, comments
 from .. import userbot as runtime
 from ..messages import SMM_TASK_TYPES, distributor_account_status
 from .accounts import (
@@ -23,15 +23,57 @@ from .proofs import _requests_proof
 from .storage import db_new_task, last_task_profile
 
 
+class ResumeUnavailable(RuntimeError):
+    """Une proposition est ouverte mais son compte ne peut pas être confirmé."""
+
+
+def _receipt(msg):
+    return not getattr(msg, "out", False) and runtime._COMPLETION_RECEIPT_RE.match(comments.message_text(msg))
+
+
+async def _current_messages(client, entity):
+    """Remonter les lots de reçus jusqu'à l'étape active et au dernier choix de compte."""
+    recent = []
+    limit, offset = 32, 0
+    newest = None
+    cutoff = runtime.GUARD.resume_after
+    while not runtime.STOP_REQUESTED:
+        page = await guarded_history(client, entity, limit, offset_id=offset)
+        if runtime.STOP_REQUESTED or runtime.GUARD.paused:
+            return []
+        if offset and runtime.GUARD.resume_after != cutoff:
+            return None
+        if offset and page and page[0].id >= offset:
+            raise ResumeUnavailable("Historique SMM incomplet. Relance l’automatisation pour vérifier la tâche.")
+        if not offset and page:
+            newest = page[0].id
+            cutoff = runtime.GUARD.resume_after
+        visible = [m for m in page if not _receipt(m)]
+        recent.extend(visible)
+        if len(page) < limit:
+            break
+        if recent:
+            latest = recent[0]
+            if getattr(latest, "out", False) or not (extract_task_urls(latest) or comments.standalone_text(latest)):
+                break
+            if visible and _task_owner(visible) is not None:
+                break
+        offset, limit = page[-1].id, 100
+    if offset and not runtime.STOP_REQUESTED:
+        # Une sélection plus récente invalide les pages lues, un crédit seul ne change rien.
+        head = await guarded_history(client, entity, 32)
+        if not any(m.id == newest for m in head) or any(m.id > newest and not _receipt(m) for m in head):
+            return None
+    return recent
+
+
 async def initial_history(client, entity, timeout):
     """Les crédits tardifs ne changent pas l'étape. Une commande peut encore attendre sa réponse."""
     remaining = None
     while not runtime.STOP_REQUESTED:
-        recent = await guarded_history(client, entity, 32)
-        if runtime.STOP_REQUESTED or runtime.GUARD.paused:
-            return []
-        recent = [m for m in recent if getattr(m, "out", False)
-                  or not runtime._COMPLETION_RECEIPT_RE.match(comments.message_text(m))]
+        recent = await _current_messages(client, entity)
+        if recent is None:
+            continue
         if not recent or not getattr(recent[0], "out", False):
             return recent
         if remaining is None:
@@ -84,9 +126,13 @@ def _task_owner(older):
         urls = extract_task_urls(msg)
         if len(urls) != 1:
             break
-        if saved and saved[:2] == (msg.id, urls[0]):
-            return _account_label_key(saved[3]), saved[2]
-    return "", None
+        if saved and saved[0] == msg.id:
+            if automation._task_url_key(saved[1]) == automation._task_url_key(urls[0]):
+                return _account_label_key(saved[3]), saved[2]
+            break
+    else:
+        return None  # Fin de page sans décision. La sélection peut se trouver plus haut.
+    return "", None  # Changement de menu ou contexte ambigu.
 
 
 async def resume_tasks(recent, profiles, menu):
@@ -106,14 +152,18 @@ async def resume_tasks(recent, profiles, menu):
         tasks.append(msg)
     if not tasks:
         return None
-    label, saved_account = _task_owner(m for m in recent if m.id < tasks[-1].id)
-    if not label or label in runtime.FLAGGED_ACCOUNTS or label in menu.reviewed:
-        return None
+    owner = _task_owner(m for m in recent if m.id < tasks[-1].id)
+    if not owner or not owner[0]:
+        raise ResumeUnavailable("Tâche en attente dans SMM. Impossible d’identifier le profil. "
+                                "Sélectionne le compte dans SMM puis relance l’automatisation.")
+    label, saved_account = owner
+    if label in runtime.FLAGGED_ACCOUNTS or label in menu.reviewed:
+        raise ResumeUnavailable("Tâche en attente dans SMM. Le profil concerné est signalé ou en vérification.")
     while label not in profiles and menu.deferred and not runtime.STOP_REQUESTED:
         await menu.find_more(profiles)
     account = profiles.get(label)
     if not account or (saved_account and account != saved_account) or account_blocked(account):
-        return None
+        raise ResumeUnavailable("Tâche en attente dans SMM. Vérifie la connexion du profil avant de relancer.")
     return list(reversed(tasks)), label
 
 

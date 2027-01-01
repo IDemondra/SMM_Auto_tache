@@ -85,8 +85,6 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     recent = await initial_history(client, entity, timeout) if starting else await guarded_history(client, entity, 12)
     if runtime.GUARD.paused or runtime.STOP_REQUESTED:
         return ([], [], []), "", []
-    if account_menu:
-        account_menu.starting = False
     reviewed = account_menu.reviewed if account_menu else set()
     if account_blocked(runtime.SELECTED_ACCOUNT):
         runtime.SELECTED_ACCOUNT = None
@@ -100,6 +98,8 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
                 return ([], [], []), "", []
             pending = _resume_follow(recent, profiles, reviewed)
         if pending:
+            if account_menu:
+                account_menu.starting = False
             msg, label = pending
             if label is None:
                 runtime.SELECTED_ACCOUNT = None
@@ -112,14 +112,16 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
     restored = []
     if starting:
         offer = await resume_tasks(recent, profiles, account_menu)
+        if not offer:
+            restored = await resume_keyboard(recent, profiles, account_menu)
+        if runtime.STOP_REQUESTED or runtime.GUARD.paused:
+            return ([], [], []), "", []
+        account_menu.starting = False
         if offer:
             tasks, label = offer
             runtime.SELECTED_ACCOUNT = profiles[label]
             runtime.log.info("Reprise de la tâche en attente dans SMM.")
             return ([], [], tasks), label, list(previous_candidates)
-        restored = await resume_keyboard(recent, profiles, account_menu)
-        if runtime.STOP_REQUESTED or runtime.GUARD.paused:
-            return ([], [], []), "", []
     # Un reçu tardif ne change pas le clavier actif du distributeur.
     incoming = [msg for msg in recent if not getattr(msg, "out", False)
                 and not runtime._COMPLETION_RECEIPT_RE.match(comments.message_text(msg))]
