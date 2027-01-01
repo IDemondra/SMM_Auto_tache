@@ -219,12 +219,12 @@ async def publish(page, url: str, text: str, *, db, profile: str, allowed, mobil
     if not _reserve(db, profile, media, url):
         raise RuntimeError("Un commentaire a déjà été tenté sur cette publication avec ce profil.")
     try:
-        await publish_button.click(timeout=5000)
-        await visible_comment.first.wait_for(state="visible", timeout=10000)
+        await publish_button.click(timeout=15000 if mobile else 5000)
+        await visible_comment.first.wait_for(state="visible", timeout=30000 if mobile else 10000)
         await page.reload(wait_until="domcontentloaded", timeout=15000)
         if mobile and on_post():
             await _open_mobile_comments(page, editor.or_(visible_comment), media, mobile)
-        await visible_comment.first.wait_for(state="visible", timeout=10000)
+        await visible_comment.first.wait_for(state="visible", timeout=30000 if mobile else 10000)
     except PlaywrightError as error:
         raise CommentUnconfirmed("Commentaire non confirmé après le clic.") from error
     if not on_post():
