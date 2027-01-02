@@ -50,7 +50,10 @@ def _telegram_urls(msg, text: str):
                    for left, right, target in spans):
                 continue
         suffix = raw[len(url):]
-        preview = open_path and key.startswith("instagram.com/profile/") and ("…" in suffix or "..." in suffix)
+        if key in ("instagram.com/p", "instagram.com/reel", "instagram.com/tv"):
+            continue  # Il manque le code du post. Une cible complète peut figurer dans le bouton.
+        preview = (open_path and key.startswith(("instagram.com/profile/", "instagram.com/post/"))
+                   and ("…" in suffix or "..." in suffix))
         yield key, url, preview
 
 
@@ -65,11 +68,22 @@ def extract_task_urls(msg) -> list:
             previews.add(key)
         elif key not in by_key or len(url) < len(by_key[key]):
             by_key[key] = url
-    # Un aperçu seul ne permet pas de reconstituer le pseudo manquant.
+    # Un aperçu seul ne permet pas de reconstituer la cible.
     for prefix in previews:
         if not any(key.startswith(prefix) for key in by_key):
             return []
     return _single_task_url(by_key, text)
+
+
+def is_task_offer(msg) -> bool:
+    """Une fiche avec un lien tronqué occupe aussi le clavier de SMM."""
+    if getattr(msg, "out", False):
+        return False
+    if extract_task_urls(msg):
+        return True
+    text = comments.message_text(msg)
+    return (not runtime._COMPLETION_RECEIPT_RE.match(text)
+            and all(re.search(pattern, text, re.I) for pattern in (r"\blink\s*:", r"\baction\s*:", r"\breward\s*:")))
 
 
 def _single_task_url(by_key: dict[str, str], text: str) -> list[str]:

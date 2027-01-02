@@ -17,9 +17,9 @@ from .accounts import (
 from .delivery import _skip_task
 from .guards import _process_flagged, account_blocked
 from .history import guarded_history, tasks_after
-from .parsing import extract_task_urls
+from .parsing import extract_task_urls, is_task_offer
 from .proofs import _requests_proof
-from .resume import back_to_menu, initial_history, network_prompt, resume_keyboard, resume_tasks
+from .resume import ResumeUnavailable, back_to_menu, initial_history, network_prompt, resume_keyboard, resume_tasks
 from .storage import _discard_follow, _pending_account, db_new_skip, db_new_task
 
 
@@ -69,7 +69,8 @@ def _harvested_tasks(messages, profiles, account_menu):
     """Tâches déjà poussées par le distributeur pendant la navigation, avec leur compte."""
     label = account_menu.last_chosen if account_menu else ""
     key = _account_label_key(label)
-    if not label or key not in profiles or key in account_menu.reviewed:
+    if (not label or key not in profiles or key in account_menu.reviewed
+            or key in runtime.FLAGGED_ACCOUNTS or account_blocked(profiles[key])):
         return None
     tasks = [msg for msg in messages or [] if extract_task_urls(msg)]
     return (tasks, label) if tasks else None
@@ -115,6 +116,7 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
                 return ([], [], []), "", list(previous_candidates)
             missing_follow = msg
     restored = []
+    backed = False
     if starting:
         offer = ([], "") if missing_follow is not None else await resume_tasks(recent, profiles, account_menu)
         if runtime.STOP_REQUESTED or runtime.GUARD.paused:
@@ -127,6 +129,7 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
                 runtime.log.info("Reprise de la tâche en attente dans SMM.")
                 return ([], [], tasks), label, list(previous_candidates)
             recent = await back_to_menu(client, entity, timeout, interval)
+            backed = True
             if not recent:
                 return ([], [], []), "", []
             if missing_follow is not None:
@@ -152,51 +155,67 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
                 runtime.SELECTED_ACCOUNT = queued_account
                 return ([], [], queued), "", []
     runtime.SELECTED_ACCOUNT = None
-    step1, step2 = [], []
-    current_network = None
-    latest_status = (distributor_account_status(comments.message_text(incoming[0]))
-                     if runtime.RUN_ACTIVE and previous_candidates and incoming else None)
-    if not incoming and account_menu and account_menu.awaiting_choice:
-        latest_status = "review"
-    if restored:
+    while True:
         step1, step2 = [], []
-    elif starting and incoming and network_prompt(incoming[0]):
-        step1 = [incoming[0]]
-        step2 = await runtime.send_and_wait(client, entity, network.title(), timeout, interval)
-        current_network = domain
-    elif latest_status == "review":
-        current_network = domain
-    elif incoming and _is_account_prompt(incoming[0]):
-        for msg in incoming:
-            if not _is_account_prompt(msg):
-                if "choose social network" in comments.message_text(msg).casefold():
-                    step1 = [msg]
-                break
-            step2.append(msg)
-        step2.reverse()
-        current_network = next((d for msg in recent if getattr(msg, "out", False)
-                                and (d := _network_domain(comments.message_text(msg).strip()))), None)
-        if current_network and current_network != domain:
-            return (step1, step2, []), "", []
-    else:
-        if latest_status != "empty":
-            step1 = await runtime.test_click(client, entity, timeout, interval, after_task)
-            harvested = _harvested_tasks(step1, profiles, account_menu)
-            if harvested:
-                tasks, label = harvested
-                runtime.SELECTED_ACCOUNT = profiles[_account_label_key(label)]
-                return (([], [], tasks), label, list(previous_candidates))
-        if step1 and _is_account_prompt(step1[-1]):
-            step1, step2 = [], step1
-        elif step1 or latest_status == "empty":
-            step2 = await runtime.send_and_wait(client, entity, network.title(), timeout, interval, after_task)
+        current_network = None
+        latest_status = (distributor_account_status(comments.message_text(incoming[0]))
+                         if runtime.RUN_ACTIVE and previous_candidates and incoming else None)
+        if not incoming and account_menu and account_menu.awaiting_choice:
+            latest_status = "review"
+        if restored:
+            step1, step2 = [], []
+        elif starting and incoming and network_prompt(incoming[0]):
+            step1 = [incoming[0]]
+            step2 = await runtime.send_and_wait(client, entity, network.title(), timeout, interval)
             current_network = domain
+        elif latest_status == "review":
+            current_network = domain
+        elif incoming and _is_account_prompt(incoming[0]):
+            for msg in incoming:
+                if not _is_account_prompt(msg):
+                    if "choose social network" in comments.message_text(msg).casefold():
+                        step1 = [msg]
+                    break
+                step2.append(msg)
+            step2.reverse()
+            current_network = next((d for msg in recent if getattr(msg, "out", False)
+                                    and (d := _network_domain(comments.message_text(msg).strip()))), None)
+            if current_network and current_network != domain:
+                return (step1, step2, []), "", []
+        else:
+            if latest_status != "empty":
+                step1 = await runtime.test_click(client, entity, timeout, interval, after_task)
+                harvested = _harvested_tasks(step1, profiles, account_menu)
+                if harvested:
+                    tasks, label = harvested
+                    runtime.SELECTED_ACCOUNT = profiles[_account_label_key(label)]
+                    return (([], [], tasks), label, list(previous_candidates))
+            if step1 and (_is_account_prompt(step1[-1]) or any(is_task_offer(msg) for msg in step1)):
+                step1, step2 = [], step1
+            elif step1 or latest_status == "empty":
+                step2 = await runtime.send_and_wait(client, entity, network.title(), timeout, interval, after_task)
+                current_network = domain
 
-    harvested = _harvested_tasks(step2, profiles, account_menu)
-    if harvested:
-        tasks, label = harvested
-        runtime.SELECTED_ACCOUNT = profiles[_account_label_key(label)]
-        return ((step1, step2, tasks), label, list(previous_candidates))
+        harvested = _harvested_tasks(step2, profiles, account_menu)
+        if harvested:
+            tasks, label = harvested
+            runtime.SELECTED_ACCOUNT = profiles[_account_label_key(label)]
+            return ((step1, step2, tasks), label, list(previous_candidates))
+        if not (runtime.RUN_ACTIVE and account_menu and any(is_task_offer(msg) for msg in step2)):
+            break
+        # SMM a envoyé une offre au lieu du menu. Ne jamais lui attribuer le prochain profil.
+        if backed:
+            raise ResumeUnavailable("SMM propose toujours une tâche sans profil confirmé après le retour au menu.")
+        recent = await back_to_menu(client, entity, timeout, interval)
+        if not recent:
+            return ([], [], []), "", []
+        backed = True
+        starting = True
+        after_task = None
+        incoming = recent
+        restored = await resume_keyboard(recent, profiles, account_menu)
+        if runtime.STOP_REQUESTED or runtime.GUARD.paused:
+            return ([], [], []), "", []
     await _process_flagged(step1 + step2)
     if runtime.GUARD.paused:
         return ([], [], []), "", []

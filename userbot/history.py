@@ -7,7 +7,7 @@ from .. import automation, comments
 from .. import userbot as runtime
 from .delivery import _note_flood_wait, _require_access
 from .guards import _process_flagged
-from .parsing import extract_task_urls
+from .parsing import extract_task_urls, is_task_offer
 
 
 class LiveReplies:
@@ -151,13 +151,16 @@ async def send_and_wait(client, entity, text: str, timeout: float = 20, interval
         return []
     cutoff = runtime.GUARD.resume_after
     live = live_replies(client)
+    opening = (runtime.RUN_ACTIVE and runtime.RUN_MENU and not runtime.RUN_MENU.last_chosen
+               and after_task is None and text in ("📝Tasks📝", "Instagram"))
     # Les étapes consécutives d'un même menu ont déjà un repère vérifié.
     if (live and after_task is None and live.checked_id is not None and live.checked_id >= cutoff
             and not runtime.GUARD.paused
             and runtime.time.monotonic() - live.checked_at < 1.0):
         before = live.checked_id
+        msgs = await live.read(before, 0) if opening else []
     else:
-        msgs = await guarded_history(client, entity, 12 if after_task is not None else 1)
+        msgs = await guarded_history(client, entity, 12 if opening or after_task is not None else 1)
         before = msgs[0].id if msgs else runtime.GUARD.resume_after
     if (runtime.GUARD.paused or runtime.GUARD.resume_after != cutoff
             or text.strip().lstrip("@").casefold() in runtime.FLAGGED_ACCOUNTS):
@@ -167,6 +170,12 @@ async def send_and_wait(client, entity, text: str, timeout: float = 20, interval
         return []
     if after_task is not None and (pending := tasks_after(msgs, after_task)):
         return pending
+    if opening:
+        # Un crédit tardif peut masquer une offre arrivée entre la lecture du menu et l'envoi.
+        latest = next((msg for msg in msgs if getattr(msg, "out", False)
+                       or not runtime._COMPLETION_RECEIPT_RE.match(comments.message_text(msg))), None)
+        if latest and is_task_offer(latest):
+            return [latest]
     sent = await asyncio.wait_for(client.send_message(entity, text), timeout=automation.task_timeout(runtime.CFG))
     if live and after_task is None and isinstance(getattr(sent, "id", None), int):
         before = max(before, sent.id)

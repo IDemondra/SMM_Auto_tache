@@ -18,7 +18,7 @@ from .accounts import (
 )
 from .guards import account_blocked
 from .history import guarded_history
-from .parsing import _flatten_buttons, extract_task_urls, guess_action
+from .parsing import _flatten_buttons, extract_task_urls, guess_action, is_task_offer
 from .proofs import _requests_proof
 from .storage import db_new_task, last_task_profile
 
@@ -136,7 +136,7 @@ def _task_owner(older):
 
 
 async def resume_tasks(recent, profiles, menu):
-    """None si aucune offre, liste vide si le compte est introuvable, sinon tâches à reprendre."""
+    """None si aucune offre, liste vide si la reprise est impossible, sinon tâches à reprendre."""
     tasks = []
     for msg in recent:
         if getattr(msg, "out", False) or getattr(msg, "fwd_from", None):
@@ -151,7 +151,8 @@ async def resume_tasks(recent, profiles, menu):
             break
         tasks.append(msg)
     if not tasks:
-        return None
+        # Une réservation interrompue empêche de rejouer la tâche, pas de voir son clavier.
+        return ([], "") if recent and is_task_offer(recent[0]) else None
     label, saved_account = _task_owner(m for m in recent if m.id < tasks[-1].id) or ("", None)
     if not label or label in runtime.FLAGGED_ACCOUNTS or label in menu.reviewed:
         return [], label
@@ -170,7 +171,7 @@ async def back_to_menu(client, entity, timeout, interval):
     if runtime.STOP_REQUESTED or runtime.GUARD.paused or not runtime.RUN_ACTIVE:
         return []
     runtime.SELECTED_ACCOUNT = None
-    runtime.log.info("Profil de la tâche introuvable ou indisponible. Retour au choix du compte.")
+    runtime.log.info("Reprise de la tâche impossible. Retour au choix du compte.")
     failure = "Retour au menu non confirmé par SMM. Vérifie la conversation avant de relancer."
     try:
         replies = await runtime.send_and_wait(client, entity, "🔙Back", timeout, interval)
@@ -179,7 +180,7 @@ async def back_to_menu(client, entity, timeout, interval):
     if runtime.STOP_REQUESTED or runtime.GUARD.paused or not runtime.RUN_ACTIVE:
         return []
     recent = [msg for msg in reversed(replies or ()) if not getattr(msg, "out", False) and not _receipt(msg)]
-    if not recent or extract_task_urls(recent[0]):
+    if not recent or is_task_offer(recent[0]):
         raise ResumeUnavailable(failure)
     latest = recent[0]
     home = any(_command(button.text) == "tasks" for button in _flatten_buttons(latest)
