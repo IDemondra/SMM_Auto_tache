@@ -20,12 +20,14 @@ from .auth import _account_lines, _companion_state, start_auth
 from .delivery import _require_access
 from .relay import _shutdown_companion
 from .removal import removal_notice
-from .storage import db_action_counts
+from .storage import HISTORY_LIMIT, db_action_counts
 
 
 def _statistics_text() -> str:
     counts = db_action_counts()
     mode = "Lecture seule" if runtime.DRY_RUN else "Exécution réelle"
+    if not runtime.DRY_RUN:
+        mode += f"\n📈 {HISTORY_LIMIT} dernières validations"
     return (f"📱 Telegram connecté · Écoute active\n{runtime.NETWORK.title()} · {mode}"
             f"\nTâches effectuées : {sum(counts.values())}\n"
             f"Like : {counts.get('like', 0)} · Follow : {counts.get('follow', 0)} · "

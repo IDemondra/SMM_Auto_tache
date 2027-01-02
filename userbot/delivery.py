@@ -7,6 +7,7 @@ import re
 
 from .. import automation
 from .. import userbot as runtime
+from ..access import CompanionAccess
 from ..messages import send_report, task_success_message
 from .guards import check_task_allowed
 from .parsing import _flatten_buttons
@@ -94,9 +95,17 @@ async def _skip_task(msg, action: str, alternate=None) -> runtime.TaskResult | N
     return "skip"
 
 
+class AccessPaused(asyncio.CancelledError):
+    """Interrompre l'action en cours sans transformer une panne en révocation."""
+
+
 def _require_access() -> None:
     # Au réveil de Termux, les travaux en cours peuvent reprendre avant le minuteur.
-    if runtime.ACCESS is None or not runtime.ACCESS.active:
+    access = runtime.ACCESS
+    if isinstance(access, CompanionAccess) and not access.revoked.is_set() and runtime.SHUTDOWN_TASK is None:
+        if not access.active or access.waiting_control:
+            raise AccessPaused
+    if access is None or not access.active:
         raise asyncio.CancelledError
 
 

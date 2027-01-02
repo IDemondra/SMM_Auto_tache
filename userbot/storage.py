@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from datetime import datetime, timezone
 
 from .. import userbot as runtime
 from ..messages import SMM_TASK_TYPES
+
+HISTORY_LIMIT = 200
 
 
 def _now() -> str:
@@ -36,6 +39,9 @@ def db_init_seen() -> None:
         )
         db.execute("CREATE INDEX IF NOT EXISTS seen_stats ON seen(action, key) "
                    "WHERE key NOT GLOB '*:skip'")
+        db.execute("CREATE TABLE IF NOT EXISTS recent_validations ("
+                   "id INTEGER PRIMARY KEY, distributor INTEGER NOT NULL, action TEXT NOT NULL)")
+        db.execute("CREATE INDEX IF NOT EXISTS validation_order ON recent_validations(distributor, id)")
         db.execute("CREATE TABLE IF NOT EXISTS pending_follow (distributor INTEGER PRIMARY KEY,"
                    " message_id INTEGER NOT NULL, url TEXT NOT NULL, account TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS last_task_profile (distributor INTEGER PRIMARY KEY,"
@@ -44,19 +50,30 @@ def db_init_seen() -> None:
         db.commit()
 
 
+def _seen_actions(db, prefix: str, exclude: str = "") -> list[str]:
+    """Lire les anciens historiques et les détections en lecture seule."""
+    placeholders = ",".join("?" for _ in SMM_TASK_TYPES)
+    rows = db.execute(
+        "SELECT action FROM seen WHERE key GLOB ? AND key != ? AND key NOT GLOB '*:skip' "
+        f"AND action IN ({placeholders}) ORDER BY rowid DESC LIMIT ?",
+        (prefix, exclude, *SMM_TASK_TYPES, HISTORY_LIMIT),
+    )
+    return [action for action, in rows]
+
+
 def db_action_counts() -> dict[str, int]:
-    """Compter les actions du distributeur dans le mode courant, hors tâches ignorées."""
-    prefix = f"{'dry' if runtime.DRY_RUN else 'live'}:{runtime.DISTRIBUTOR_ID}:*"
+    """Les validations et les réservations de tâches ont des historiques indépendants."""
+    distributor = runtime.DISTRIBUTOR_ID
     with closing(sqlite3.connect(runtime.DB_PATH)) as db, db:
-        # Les comptages par action doivent lire le même état, même si une tâche se termine.
         db.execute("BEGIN")
-        return {
-            action: db.execute(
-                "SELECT COUNT(*) FROM seen WHERE action=? AND key GLOB ? AND key NOT GLOB '*:skip'",
-                (action, prefix),
-            ).fetchone()[0]
-            for action in SMM_TASK_TYPES
-        }
+        if runtime.DRY_RUN:
+            counts = Counter(_seen_actions(db, f"dry:{distributor}:*"))
+        else:
+            counts = dict(db.execute("SELECT action, COUNT(*) FROM recent_validations "
+                                     "WHERE distributor=? GROUP BY action", (distributor,)))
+            if not counts:
+                counts = Counter(_seen_actions(db, f"live:{distributor}:*"))
+    return {action: counts.get(action, 0) for action in SMM_TASK_TYPES}
 
 
 def db_new_task(message_id: int, url: str, action: str, *, record: bool = True, account=None) -> bool:
@@ -90,19 +107,33 @@ def last_task_profile():
 
 
 def _mark_validated(key, action: str) -> None:
-    """La réservation protège des doublons. Seule la validation alimente les statistiques.
-
-    À chaque validation, les lignes live: au-delà des 200 plus récentes sont supprimées :
-    la reprise ne consulte que les messages récents déjà traités.
-    """
+    """Enregistrer une seule fois la validation et borner les deux historiques dans la même transaction."""
+    if action not in SMM_TASK_TYPES:
+        return
     distributor, message_id, url = key
+    task = f"live:{distributor}:{message_id}:{url}"
+    prefix = f"live:{distributor}:*"
     try:
         with closing(sqlite3.connect(runtime.DB_PATH)) as db, db:
-            db.execute("UPDATE seen SET action=? WHERE key=?",
-                       (action, f"live:{distributor}:{message_id}:{url}"))
+            updated = db.execute("UPDATE seen SET action=? WHERE key=? AND action='pending'", (action, task))
+            if not updated.rowcount:
+                return
+            # Au premier succès, reprendre les anciennes validations avant de nettoyer les réservations.
+            if not db.execute("SELECT 1 FROM recent_validations WHERE distributor=? LIMIT 1", (distributor,)).fetchone():
+                previous = _seen_actions(db, prefix, exclude=task)
+                db.executemany("INSERT INTO recent_validations(distributor, action) VALUES (?, ?)",
+                               ((distributor, name) for name in reversed(previous)))
+            db.execute("INSERT INTO recent_validations(distributor, action) VALUES (?, ?)", (distributor, action))
             db.execute(
-                "DELETE FROM seen WHERE key GLOB 'live:*' AND rowid NOT IN "
-                "(SELECT rowid FROM seen WHERE key GLOB 'live:*' ORDER BY rowid DESC LIMIT 200)")
+                "DELETE FROM recent_validations WHERE distributor=? AND id <= "
+                "(SELECT id FROM recent_validations WHERE distributor=? ORDER BY id DESC LIMIT 1 OFFSET ?)",
+                (distributor, distributor, HISTORY_LIMIT),
+            )
+            db.execute(
+                "DELETE FROM seen WHERE key GLOB ? AND rowid <= "
+                "(SELECT rowid FROM seen WHERE key GLOB ? ORDER BY rowid DESC LIMIT 1 OFFSET ?)",
+                (prefix, prefix, HISTORY_LIMIT),
+            )
     except sqlite3.Error as error:
         runtime.log.warning("Statistiques non enregistrées (%s)", type(error).__name__)
 

@@ -5,12 +5,12 @@ import asyncio
 import secrets
 import time
 
-from .messages import SMM_ACCESS_PREFIX, SMM_ACCESS_TTL
+from .messages import SMM_ACCESS_PREFIX, SMM_ACCESS_TTL, SMM_OFFLINE_TIMEOUT
 
 
 CHECK_INTERVAL = SMM_ACCESS_TTL // 3
 CHECK_TIMEOUT = 12
-OFFLINE_TIMEOUT = 600  # coupure serveur tolérée avant abandon (redéploiement Docker inclus)
+OFFLINE_TIMEOUT = SMM_OFFLINE_TIMEOUT
 UNAVAILABLE = ("DemondraBot ne confirme plus l’accès. Vérifie ta connexion et envoie /start à @DemondraBot. "
                "Quand le bot répond, relance python -m smm. Si le problème persiste, préviens l’administrateur.")
 REVOKED = "Accès SMM retiré. Dans @DemondraBot, touche 🔑 Demander un PIN ou envoie /code."
@@ -31,10 +31,13 @@ class CompanionAccess:
         self.revoked = asyncio.Event()
         self.command_ready = asyncio.Event()
         self.deadline = 0.0
+        self.interrupted = False
+        self.waiting_control = False
+        self.sync_pending = False
 
     @property
     def active(self) -> bool:
-        return not self.revoked.is_set() and _clock() < self.deadline
+        return not self.interrupted and not self.revoked.is_set() and _clock() < self.deadline
 
     async def _check(self, action: str, timeout: float) -> str | None:
         nonce = secrets.token_hex(8)
@@ -54,8 +57,11 @@ class CompanionAccess:
             return None
         status = answer[len(prefix):]
         description = getattr(result, "description", None)
-        if action == "renew" and status == "ok" and description == "pending":
-            self.command_ready.set()
+        if action == "renew" and status == "ok":
+            # Après une coupure, le serveur livre Stop en priorité avant toute nouvelle tâche.
+            self.waiting_control = description == "pending" and (not self.active or self.waiting_control)
+            if description == "pending":
+                self.command_ready.set()
         if action == "pull" and status in ("command", "more"):
             if not isinstance(description, str) or not description or len(description) > 128:
                 return None
@@ -75,9 +81,12 @@ class CompanionAccess:
                 if not self.active:
                     break
                 command = await self._check("pull", CHECK_TIMEOUT)
+                if command == "idle":
+                    self.waiting_control = False
                 if command in (None, "idle"):
                     continue
                 if self.active and command not in ("expired", "busy", "denied", "revoked"):
+                    self.waiting_control = False
                     return command
                 break
 
@@ -97,7 +106,7 @@ class CompanionAccess:
             raise SystemExit(UNAVAILABLE)
         self.deadline = started + SMM_ACCESS_TTL
 
-    async def watch(self) -> str:
+    async def watch(self, sync_state=None) -> str:
         delay = CHECK_INTERVAL
         unreachable_since = None
         while not self.revoked.is_set():
@@ -124,7 +133,17 @@ class CompanionAccess:
                         "Si ton essai ou ton abonnement est terminé, touche 🔑 Demander un PIN ou envoie /code. "
                         "Ferme toute autre console SMM, puis relance python -m smm.")
             if status == "ok":
+                recovered = not self.active
                 self.deadline = started + SMM_ACCESS_TTL
+                self.interrupted = False
+                if sync_state and self.active and (recovered or self.sync_pending):
+                    self.sync_pending = False
+                    try:
+                        await asyncio.wait_for(sync_state(self.peer.id), CHECK_TIMEOUT)
+                    except (OSError, asyncio.TimeoutError):
+                        self.sync_pending = True
+            elif status is None:
+                self.interrupted = True
             delay = min(CHECK_INTERVAL, 5) if status is None else CHECK_INTERVAL
         return REVOKED
 

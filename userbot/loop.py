@@ -15,7 +15,7 @@ from .accounts import (
     _network_domain,
     _retry_profiles,
 )
-from .delivery import _note_flood_wait, _require_access, _skip_task
+from .delivery import AccessPaused, _note_flood_wait, _require_access, _skip_task
 from .guards import _process_flagged, account_blocked
 from .history import guarded_history, live_replies
 from .parsing import extract_task_urls
@@ -97,6 +97,10 @@ async def _run_steps(steps, entity, account_target: int, account_menu: AccountMe
             break
         before = runtime.RUN_DONE
         if extract_task_urls(step):
+            # Une coupure a pu interrompre Back juste après la dernière validation du profil.
+            if 0 < account_target <= before:
+                await _back_at_limit(entity)
+                return []
             account_menu.announce()
         result = await runtime.on_message(step, account=runtime.SELECTED_ACCOUNT)
         if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
@@ -145,6 +149,20 @@ async def _next_round(reason: str, tried: set[str], profiles: dict[str, str],
             runtime.RUN_BROWSER.set_profiles(profiles)
 
 
+async def _wait_for_reconnection() -> bool:
+    """Le moniteur renouvelle l'accès. La série et ses compteurs restent en mémoire."""
+    access = runtime.ACCESS
+    runtime.log.warning("Connexion interrompue. Automatisation en pause.")
+    while runtime.RUN_ACTIVE and not runtime.STOP_REQUESTED:
+        if access is None or runtime.ACCESS is not access or access.revoked.is_set() or runtime.SHUTDOWN_TASK is not None:
+            raise asyncio.CancelledError
+        if access.active and not access.waiting_control:
+            runtime.log.info("Connexion rétablie. Reprise de l’automatisation.")
+            return True
+        await runtime._sleep_poll(0.25)
+    return False
+
+
 async def _automation_loop(controller: int, start_sent: asyncio.Event | None = None) -> None:
     """Boucle précise : RUN_TARGET tâches exactement, ou sans limite si RUN_TARGET vaut 0."""
     from telethon.errors import FloodWaitError
@@ -174,116 +192,128 @@ async def _automation_loop(controller: int, start_sent: asyncio.Event | None = N
         runtime.RUN_BROWSER = automation.TaskBrowser(profiles)
         runtime.BLOCKED_ACCOUNTS.clear()
         while runtime.RUN_ACTIVE and not runtime.STOP_REQUESTED and (not runtime.RUN_TARGET or runtime.RUN_DONE < runtime.RUN_TARGET):
-            _require_access()
-            if runtime.BLOCKED_ACCOUNTS:
-                for label, key in list(profiles.items()):
-                    if key in runtime.BLOCKED_ACCOUNTS:
-                        del profiles[label]
-                runtime.RUN_BROWSER.set_profiles(profiles)
-                runtime.BLOCKED_ACCOUNTS.clear()
-            if not runtime.GUARD.paused and profiles.keys() <= runtime.FLAGGED_ACCOUNTS:
-                await account_menu.find_more(profiles)
+            try:
+                _require_access()
+                if runtime.BLOCKED_ACCOUNTS:
+                    for label, key in list(profiles.items()):
+                        if key in runtime.BLOCKED_ACCOUNTS:
+                            del profiles[label]
+                    runtime.RUN_BROWSER.set_profiles(profiles)
+                    runtime.BLOCKED_ACCOUNTS.clear()
+                if not runtime.GUARD.paused and profiles.keys() <= runtime.FLAGGED_ACCOUNTS:
+                    await account_menu.find_more(profiles)
+                    if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
+                        break
+                if domain == "instagram.com" and not profiles and not account_menu.deferred:
+                    if not retry:
+                        reason = _NO_AVAILABLE_ACCOUNT
+                        break
+                    await _next_round("Détection des comptes en attente.", tried, profiles, retry)
+                    continue
+                if runtime.GUARD.paused or (profiles and profiles.keys() <= runtime.FLAGGED_ACCOUNTS):
+                    continuation = []
+                    runtime.SELECTED_ACCOUNT = None
+                    tried.clear()
+                    await runtime._sleep_poll(max(3.0, runtime.POLL_INTERVAL))
+                    if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
+                        break
+                    try:
+                        await guarded_history(runtime.CLIENT, runtime.DISTRIBUTOR_ENTITY or runtime.DISTRIBUTOR_ID, 12)
+                    except Exception as error:
+                        runtime.log.warning("Vérification différée (%s)", type(error).__name__)
+                    continue
+                if not navigating:
+                    runtime.log.info("Navigation SMM après %.1f s.", runtime.time.monotonic() - started)
+                    navigating = True
+                if continuation:
+                    prompts, steps, chosen, candidates = [], continuation, "", []
+                    continuation = []
+                else:
+                    try:
+                        (_, prompts, steps), chosen, candidates = await runtime._navigate(
+                            runtime.CLIENT, entity, runtime.NETWORK, 20, 1, tried, profiles=profiles,
+                            previous_candidates=last_candidates, account_menu=account_menu)
+                    except ResumeUnavailable as error:
+                        _require_access()
+                        reason = str(error)
+                        break
+                    except FloodWaitError as error:
+                        runtime.SELECTED_ACCOUNT = None
+                        _note_flood_wait(error.seconds)
+                        runtime.log.info("Telegram demande une attente de %s s.", error.seconds)
+                        await runtime._wait_while_running(max(1, error.seconds))
+                        continue
+                    except Exception as error:
+                        runtime.SELECTED_ACCOUNT = None
+                        runtime.log.warning("Demande de tâche suivante impossible (%s)", type(error).__name__)
+                        await runtime._wait_while_running(2)
+                        continue
                 if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
                     break
-            if domain == "instagram.com" and not profiles and not account_menu.deferred:
-                if not retry:
+                if domain == "instagram.com" and not candidates and any(_is_account_prompt(msg) for msg in prompts):
+                    if runtime.RUN_DONE or last_candidates or retry or profiles.keys() & runtime.FLAGGED_ACCOUNTS:
+                        await _next_round("Aucun compte disponible pour le moment.", tried, profiles, retry)
+                        continue
                     reason = _NO_AVAILABLE_ACCOUNT
                     break
-                await _next_round("Détection des comptes en attente.", tried, profiles, retry)
-                continue
-            if runtime.GUARD.paused or (profiles and profiles.keys() <= runtime.FLAGGED_ACCOUNTS):
-                continuation = []
-                runtime.SELECTED_ACCOUNT = None
-                tried.clear()
-                await runtime._sleep_poll(max(3.0, runtime.POLL_INTERVAL))
-                if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
-                    break
-                try:
-                    await guarded_history(runtime.CLIENT, runtime.DISTRIBUTOR_ENTITY or runtime.DISTRIBUTOR_ID, 12)
-                except Exception as error:
-                    runtime.log.warning("Vérification différée (%s)", type(error).__name__)
-                continue
-            if not navigating:
-                runtime.log.info("Navigation SMM après %.1f s.", runtime.time.monotonic() - started)
-                navigating = True
-            if continuation:
-                prompts, steps, chosen, candidates = [], continuation, "", []
-                continuation = []
-            else:
-                try:
-                    (_, prompts, steps), chosen, candidates = await runtime._navigate(
-                        runtime.CLIENT, entity, runtime.NETWORK, 20, 1, tried, profiles=profiles,
-                        previous_candidates=last_candidates, account_menu=account_menu)
-                except ResumeUnavailable as error:
-                    reason = str(error)
-                    break
-                except FloodWaitError as error:
+                if started is not None and any(extract_task_urls(msg) for msg in steps):
+                    runtime.log.info("Première tâche SMM reçue après %.1f s.", runtime.time.monotonic() - started)
+                    started = None
+                if chosen:
+                    if not tried:
+                        account_menu.announced = ""
+                    deja = _account_label_key(chosen) in tried
+                    account_menu.last_chosen, last_candidates = chosen, candidates
+                    tried.add(_account_label_key(chosen))
+                    # Un passage par compte et par tour, y compris les tâches reçues sans repasser par le menu.
+                    if limit and not deja:
+                        account_target = runtime.RUN_DONE + limit
+                    elif not limit:
+                        account_target = 0
+                    unavailable = next((status for msg in steps
+                                        if (status := distributor_account_status(comments.message_text(msg), chosen))), None)
+                    if unavailable:
+                        key = profiles.get(_account_label_key(chosen))
+                        account_menu.report_status(key, unavailable, chosen)
+                        if unavailable == "flagged":
+                            await _process_flagged(steps)
+                        steps = []
+                continuation = await _run_steps(steps, entity, account_target, account_menu)
+                if not chosen and steps and not continuation:
+                    chosen = account_menu.last_chosen
+                if runtime.GUARD.paused or (account_blocked(runtime.SELECTED_ACCOUNT) and not account_menu.awaiting_choice):
+                    continuation = []
                     runtime.SELECTED_ACCOUNT = None
-                    _note_flood_wait(error.seconds)
-                    runtime.log.info("Telegram demande une attente de %s s.", error.seconds)
-                    await runtime._wait_while_running(max(1, error.seconds))
                     continue
-                except Exception as error:
-                    runtime.SELECTED_ACCOUNT = None
-                    runtime.log.warning("Demande de tâche suivante impossible (%s)", type(error).__name__)
-                    await runtime._wait_while_running(2)
+                if runtime.STOP_REQUESTED or (runtime.RUN_TARGET and runtime.RUN_DONE >= runtime.RUN_TARGET):
+                    break
+                if continuation:
                     continue
-            if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
-                break
-            if domain == "instagram.com" and not candidates and any(_is_account_prompt(msg) for msg in prompts):
-                if runtime.RUN_DONE or last_candidates or retry or profiles.keys() & runtime.FLAGGED_ACCOUNTS:
-                    await _next_round("Aucun compte disponible pour le moment.", tried, profiles, retry)
-                    continue
-                reason = _NO_AVAILABLE_ACCOUNT
-                break
-            if started is not None and any(extract_task_urls(msg) for msg in steps):
-                runtime.log.info("Première tâche SMM reçue après %.1f s.", runtime.time.monotonic() - started)
-                started = None
-            if chosen:
-                if not tried:
-                    account_menu.announced = ""
-                deja = _account_label_key(chosen) in tried
-                account_menu.last_chosen, last_candidates = chosen, candidates
-                tried.add(_account_label_key(chosen))
-                # Un passage par compte et par tour, y compris les tâches reçues sans repasser par le menu.
-                if limit and not deja:
-                    account_target = runtime.RUN_DONE + limit
-                elif not limit:
-                    account_target = 0
-                unavailable = next((status for msg in steps
-                                    if (status := distributor_account_status(comments.message_text(msg), chosen))), None)
-                if unavailable:
-                    key = profiles.get(_account_label_key(chosen))
-                    account_menu.report_status(key, unavailable, chosen)
-                    if unavailable == "flagged":
-                        await _process_flagged(steps)
-                    steps = []
-            continuation = await _run_steps(steps, entity, account_target, account_menu)
-            if not chosen and steps and not continuation:
-                chosen = account_menu.last_chosen
-            if runtime.GUARD.paused or (account_blocked(runtime.SELECTED_ACCOUNT) and not account_menu.awaiting_choice):
-                continuation = []
+                if 0 < account_target <= runtime.RUN_DONE:
+                    # Une proposition laissée par Back reste visible dans l’historique.
+                    account_menu.last_chosen = ""
                 runtime.SELECTED_ACCOUNT = None
-                continue
-            if runtime.STOP_REQUESTED or (runtime.RUN_TARGET and runtime.RUN_DONE >= runtime.RUN_TARGET):
-                break
-            if continuation:
-                continue
-            if 0 < account_target <= runtime.RUN_DONE:
-                # Une proposition laissée par Back reste visible dans l’historique.
+                candidates = candidates or last_candidates
+                labels = {_account_label_key(label) for label in candidates}
+                if labels and labels <= tried | account_menu.reviewed:
+                    if await account_menu.find_more(profiles):
+                        continue
+                    if labels <= account_menu.reviewed and not retry and not (profiles.keys() & runtime.FLAGGED_ACCOUNTS):
+                        reason = _NO_AVAILABLE_ACCOUNT
+                        break
+                    await _next_round("Tour terminé.", tried, profiles, retry)
+                elif not chosen:
+                    await runtime._sleep_poll(max(1.0, runtime.POLL_INTERVAL))
+            except AccessPaused:
+                if not await _wait_for_reconnection():
+                    break
+                # Repartir de la conversation, jamais d'un clic ou d'une offre gardée avant la coupure.
+                continuation = []
+                if runtime.LIVE_REPLIES:
+                    runtime.LIVE_REPLIES.clear()
+                runtime.SELECTED_ACCOUNT = None
                 account_menu.last_chosen = ""
-            runtime.SELECTED_ACCOUNT = None
-            candidates = candidates or last_candidates
-            labels = {_account_label_key(label) for label in candidates}
-            if labels and labels <= tried | account_menu.reviewed:
-                if await account_menu.find_more(profiles):
-                    continue
-                if labels <= account_menu.reviewed and not retry and not (profiles.keys() & runtime.FLAGGED_ACCOUNTS):
-                    reason = _NO_AVAILABLE_ACCOUNT
-                    break
-                await _next_round("Tour terminé.", tried, profiles, retry)
-            elif not chosen:
-                await runtime._sleep_poll(max(1.0, runtime.POLL_INTERVAL))
+                account_menu.starting = True
     except asyncio.CancelledError:
         cancelled = True
         raise

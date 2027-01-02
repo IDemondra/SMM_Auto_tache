@@ -145,6 +145,8 @@ async def _send_state_sync(controller: int, *, state=None) -> None:
             instagram_tasks_per_account=runtime.CFG.get("instagram_tasks_per_account", 0))
         await _send_companion_payload(runtime.CLIENT, controller, payload)
     except Exception as error:
+        if runtime.ACCESS is not None:
+            runtime.ACCESS.sync_pending = True
         runtime.log.warning("Synchro d'état du compagnon impossible (%s)", type(error).__name__)
 
 
