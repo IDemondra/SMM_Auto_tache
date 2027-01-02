@@ -168,9 +168,12 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     # Attendre le bouton sans rejouer le clic. La capture vérifie l’abonnement.
                     await runtime._wait_profile_button(page, _FOLLOW_LABELS, target)
                 elif comment_text is not None:
-                    await comments.publish(page, task["url"], comment_text, db=comment_db,
-                                           profile=profile_key(prof), allowed=task["comment_allowed"],
-                                           username=viewer, mobile=_mobile_mode(cfg))
+                    await comments.publish(
+                        page, task["url"], comment_text, db=comment_db,
+                        profile=profile_key(prof), allowed=task["comment_allowed"],
+                        username=viewer, mobile=_mobile_mode(cfg),
+                        resolve_username=(lambda: browser.check_user(prof, require_username=True)) if series else None,
+                    )
                     task["comment_confirmed"] = True
                 elif story:
                     await _view_story(page, story, check_access)

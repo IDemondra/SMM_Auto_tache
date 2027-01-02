@@ -146,37 +146,44 @@ async def _on_screen(page, locator) -> bool:
     return box["y"] >= -2 and box["y"] + box["height"] <= size["height"] + 2
 
 
-async def _open_mobile_comments(page, target, media: str, mobile: bool = False) -> None:
-    """Le volet peut se refermer au rechargement de la publication."""
+async def _open_mobile_comments(page, editor, matches, media: str):
+    """Ouvre le volet et privilégie ses commentaires sur les aperçus restés derrière."""
     from playwright.async_api import TimeoutError as PlaywrightTimeout
 
     button = page.get_by_role("button", name=_OPEN_COMMENTS)
     more = page.get_by_role("link", name=_OPEN_COMMENTS).or_(
         page.get_by_role("link", name=_VIEW_COMMENTS)).or_(page.get_by_role("button", name=_VIEW_COMMENTS))
     # Sur mobile réel (Termux lent), l'ouverture du volet ou la page /comments/ dépassent souvent 8 s.
-    await target.or_(button).or_(more).first.wait_for(
-        state="visible", timeout=30000 if mobile else 8000)
-    if await _on_screen(page, target):
-        return
+    await editor.or_(matches).or_(button).or_(more).first.wait_for(state="visible", timeout=30000)
+    in_panel = matches.and_(page.locator('[role="dialog"] *, dialog *'))
+    if await editor.count() and await _on_screen(page, editor):
+        return in_panel if await in_panel.count() else matches
+    # Un aperçu sur la publication peut déjà contenir le texte sans montrer son auteur.
     opener = (button if await button.count() else more).first
-    href = await opener.get_attribute("href", timeout=8000 if mobile else 3000)
+    preview = await matches.count()
+    if preview and not await opener.count():
+        return matches
+    href = await opener.get_attribute("href", timeout=8000)
     if href and post_id(urljoin(page.url, href), allow_comments=True) != media:
         raise RuntimeError("Ouverture des commentaires annulée.")
-    await opener.click(timeout=10000 if mobile else 5000)
+    await opener.click(timeout=10000)
     if href:
         # Le lien charge la page /comments/ : laisser la navigation se terminer avant l'éditeur.
         try:
-            await page.wait_for_load_state("domcontentloaded", timeout=15000 if mobile else 5000)
+            await page.wait_for_load_state("domcontentloaded", timeout=15000)
         except PlaywrightTimeout:
             pass
+    if preview:
+        await editor.or_(in_panel).first.wait_for(state="visible", timeout=30000)
+    return in_panel if await in_panel.count() else matches
 
 
-async def _own_comment(matches, username: str, media: str) -> bool:
-    """Le pseudo doit être celui de l'auteur de cette ligne, jamais une mention ou une réponse voisine."""
+async def _comment_authorship(matches, username: str, media: str) -> str:
+    """Un seul commentaire du profil suffit. Pour publier, tous les auteurs doivent être identifiés."""
     if not username or not re.fullmatch(r"[A-Za-z0-9_.]{1,30}", username):
-        return False
-    return await matches.evaluate_all(r"""(texts, {user, media}) => texts.some(text => {
-        if (text.closest('a, header, nav, figcaption, h1, [role="textbox"]')) return false;
+        return "unknown"
+    authors = await matches.evaluate_all(r"""(texts, {user, media}) => texts.map(text => {
+        if (text.closest('a, header, nav, figcaption, h1, [role="textbox"]')) return 'unknown';
         const items = 'li, [role="listitem"], [data-comment-id]';
         const item = text.closest(items);
         for (let row = text.parentElement; row; row = row.parentElement) {
@@ -190,22 +197,43 @@ async def _own_comment(matches, username: str, media: str) -> bool:
                     ![...row.querySelectorAll('button, [role="button"]')].some(b =>
                         /^(reply|répondre)$/i.test(b.innerText.trim()))) continue;
             }
-            if (refs.length > 1 || refs.some(ref => ref[1] !== media)) return false;
+            if (refs.length > 1 || refs.some(ref => ref[1] !== media)) return 'unknown';
             const authors = links.filter(a => a.innerText.trim() &&
                 (a.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING) &&
                 /^\/[a-z0-9_.]{1,30}\/?$/i.test(a.pathname));
-            if (authors.length !== 1) return false;
+            if (authors.length !== 1) return 'unknown';
             const [author] = authors;
-            return /^https:\/\/(?:(?:www|m)\.)?instagram\.com$/.test(author.origin) &&
-                author.pathname.split('/')[1].toLowerCase() === user &&
-                author.innerText.trim().toLowerCase() === user;
+            const name = author.pathname.split('/')[1].toLowerCase();
+            if (!/^https:\/\/(?:(?:www|m)\.)?instagram\.com$/.test(author.origin) ||
+                author.innerText.trim().toLowerCase() !== name) return 'unknown';
+            return name === user ? 'own' : 'other';
         }
-        return false;
+        return 'unknown';
     })""", {"user": username.lower(), "media": media})
+    if "own" in authors:
+        return "own"
+    return "other" if authors and all(author == "other" for author in authors) else "unknown"
+
+
+async def _wait_for_comment(matches, username: str, media: str, *, mobile: bool) -> None:
+    timeout = 30 if mobile else 10
+    if not username:
+        await matches.first.wait_for(state="visible", timeout=timeout * 1000)
+        return
+
+    # Le même texte peut être visible chez d'autres avant même le clic.
+    async def wait_for_author():
+        while await _comment_authorship(matches, username, media) != "own":
+            await asyncio.sleep(0.25)
+
+    try:
+        await asyncio.wait_for(wait_for_author(), timeout=timeout)
+    except asyncio.TimeoutError as error:
+        raise CommentUnconfirmed("Commentaire non confirmé pour ce profil après le clic.") from error
 
 
 async def publish(page, url: str, text: str, *, db, profile: str, allowed,
-                  username: str = "", mobile: bool = False) -> None:
+                  username: str = "", mobile: bool = False, resolve_username=None) -> None:
     """Confirme un commentaire du compte actif ou le soumet une seule fois."""
     from playwright.async_api import Error as PlaywrightError
     from playwright.async_api import TimeoutError as PlaywrightTimeout
@@ -219,22 +247,24 @@ async def publish(page, url: str, text: str, *, db, profile: str, allowed,
         raise RuntimeError("La publication Instagram ou le texte du commentaire est introuvable.")
 
     editor = page.locator(_MOBILE_EDITOR if mobile else _EDITOR)
-    visible_comment = page.get_by_text(text, exact=True).and_(
+    matches = page.get_by_text(text, exact=True).and_(
         page.locator(":visible:not(form *, [contenteditable], [contenteditable] *)"))
     try:
-        target = editor.or_(visible_comment)
-        if mobile:
-            await _open_mobile_comments(page, target, media, mobile)
-        await target.first.wait_for(state="visible", timeout=30000 if mobile else 8000)
+        visible_comment = await _open_mobile_comments(page, editor, matches, media) if mobile else matches
+        await editor.or_(visible_comment).first.wait_for(state="visible", timeout=30000 if mobile else 8000)
         if not allowed() or not on_post():
             raise RuntimeError("Publication du commentaire annulée.")
         if await visible_comment.count():
-            if not await _own_comment(visible_comment, username, media):
+            if not username and resolve_username:
+                username = await resolve_username()
+            authorship = await _comment_authorship(visible_comment, username, media)
+            if authorship == "unknown":
                 raise RuntimeError("Commentaire déjà visible. Impossible de confirmer que ce profil en est l’auteur.")
             if not allowed() or not on_post():
                 raise RuntimeError("Confirmation du commentaire annulée.")
-            _reserve(db, profile, media, url)
-            return
+            if authorship == "own":
+                _reserve(db, profile, media, url)
+                return
         await editor.fill(text, timeout=15000 if mobile else 5000)
     except PlaywrightTimeout as error:
         raise CommentUnavailable("Zone de commentaire indisponible.") from error
@@ -260,11 +290,11 @@ async def publish(page, url: str, text: str, *, db, profile: str, allowed,
         raise RuntimeError("Un commentaire a déjà été tenté sur cette publication avec ce profil.")
     try:
         await publish_button.click(timeout=15000 if mobile else 5000)
-        await visible_comment.first.wait_for(state="visible", timeout=30000 if mobile else 10000)
+        await _wait_for_comment(visible_comment, username, media, mobile=mobile)
         await page.reload(wait_until="domcontentloaded", timeout=15000)
         if mobile and on_post():
-            await _open_mobile_comments(page, editor.or_(visible_comment), media, mobile)
-        await visible_comment.first.wait_for(state="visible", timeout=30000 if mobile else 10000)
+            visible_comment = await _open_mobile_comments(page, editor, matches, media)
+        await _wait_for_comment(visible_comment, username, media, mobile=mobile)
     except PlaywrightError as error:
         raise CommentUnconfirmed("Commentaire non confirmé après le clic.") from error
     if not on_post():
