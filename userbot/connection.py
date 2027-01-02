@@ -23,6 +23,57 @@ from .relay import _report_distributor_missing
 from .storage import db_init_seen
 
 
+class _ConsoleHandler(logging.StreamHandler):
+    """Regroupe les messages du transport et de l’émetteur pour une même coupure."""
+
+    _phase = ""
+
+    def _connection_message(self, text: str) -> str | None:
+        if text.startswith(("Server closed the connection", "The server closed the connection while sending",
+                            "Connection closed while receiving data", "Connection closed while sending data")):
+            if self._phase in ("lost", "retrying", "closing"):
+                return ""
+            self._phase = "lost"
+            return "Oups, connexion perdue !"
+        if text.startswith("Automatic reconnection failed"):
+            self._phase = ""
+            return "Échec de la reconnexion. Vérifie ta connexion Internet."
+        if text.startswith("Connection to ") and text.endswith(" complete!"):
+            self._phase = ""
+            return "Connexion établie."
+        if text.startswith("Connecting to ") and not self._phase:
+            self._phase = "connecting"
+            return "Connexion en cours..."
+        if text.startswith(("Closing current connection to begin reconnect", "Connecting to ",
+                            "Failed reconnection attempt ")) or re.match(r"Attempt \d+ at connecting failed:", text):
+            if self._phase == "retrying":
+                return ""
+            self._phase = "retrying"
+            return "Tentative de reconnexion..."
+        if " during disconnect: " in text and self._phase:
+            return ""
+        if text.startswith("Disconnecting from "):
+            self._phase = "closing"
+            return ""
+        if text.startswith("Disconnection from ") and text.endswith(" complete!"):
+            self._phase = ""
+            return "Déconnexion terminée."
+        return None
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.name not in ("telethon.network.connection.connection", "telethon.network.mtprotosender"):
+            return super().emit(record)
+        line = self._connection_message(record.getMessage())
+        if line is None:
+            return super().emit(record)
+        if line:
+            try:
+                self.stream.write(line + self.terminator)
+                self.flush()
+            except Exception:
+                self.handleError(record)
+
+
 async def _receive_distributor_message(msg):
     """Terminer le traitement des alertes et preuves avant de réveiller la boucle."""
     menu = runtime.RUN_MENU
@@ -102,7 +153,7 @@ async def main(base: Path | None = None, *, legacy: bool = False) -> None:
     runtime.SHUTDOWN_TASK = None
     runtime.DB_PATH = runtime.BASE / "smm_tasks.db"
     configure_console()
-    console = logging.StreamHandler()
+    console = _ConsoleHandler()
     console.addFilter(lambda record: not (
         record.name == "telethon.client.users" and record.levelno == logging.INFO
         and re.fullmatch(r"Sleeping (?:early )?for .+ flood wait", record.getMessage())
