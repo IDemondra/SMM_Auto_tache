@@ -5,12 +5,12 @@ import asyncio
 import secrets
 import time
 
-from .messages import SMM_ACCESS_PREFIX, SMM_ACCESS_TTL, SMM_OFFLINE_TIMEOUT
+from .messages import SMM_ACCESS_PREFIX, SMM_ACCESS_TTL
 
 
 CHECK_INTERVAL = SMM_ACCESS_TTL // 3
 CHECK_TIMEOUT = 12
-OFFLINE_TIMEOUT = SMM_OFFLINE_TIMEOUT
+RETRY_INTERVAL = 5
 UNAVAILABLE = ("DemondraBot ne confirme plus l’accès. Vérifie ta connexion et envoie /start à @DemondraBot. "
                "Quand le bot répond, relance python -m smm. Si le problème persiste, préviens l’administrateur.")
 REVOKED = "Accès SMM retiré. Dans @DemondraBot, touche 🔑 Demander un PIN ou envoie /code."
@@ -107,21 +107,13 @@ class CompanionAccess:
         self.deadline = started + SMM_ACCESS_TTL
 
     async def watch(self, sync_state=None) -> str:
-        delay = CHECK_INTERVAL
-        unreachable_since = None
+        """Attendre le retour du réseau sans prolonger une autorisation non confirmée."""
         while not self.revoked.is_set():
-            remaining = self.deadline - _clock()
-            if remaining > 0:
-                unreachable_since = None
-                await asyncio.sleep(min(delay, remaining))
-            else:
-                # Coupure serveur/redéploiement : réessayer, sans abandonner le processus,
-                # jusqu'à OFFLINE_TIMEOUT ; le serveur accepte ensuite la même instance.
-                if unreachable_since is None:
-                    unreachable_since = _clock()
-                elif _clock() - unreachable_since > OFFLINE_TIMEOUT:
-                    return UNAVAILABLE
-                await asyncio.sleep(delay)
+            # Au réveil de l'appareil, vérifier immédiatement si le dernier signal a expiré.
+            delay = RETRY_INTERVAL if self.interrupted else max(0, self.deadline - _clock())
+            await asyncio.sleep(min(CHECK_INTERVAL, delay))
+            if self.revoked.is_set():
+                break
             started = _clock()
             status = await self._check("renew", CHECK_TIMEOUT)
             if status in ("denied", "revoked"):
@@ -142,9 +134,8 @@ class CompanionAccess:
                         await asyncio.wait_for(sync_state(self.peer.id), CHECK_TIMEOUT)
                     except (OSError, asyncio.TimeoutError):
                         self.sync_pending = True
-            elif status is None:
+            else:
                 self.interrupted = True
-            delay = min(CHECK_INTERVAL, 5) if status is None else CHECK_INTERVAL
         return REVOKED
 
     async def close(self) -> None:

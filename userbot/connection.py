@@ -13,7 +13,7 @@ from .. import userbot as runtime
 from ..access import REVOKED, CompanionAccess
 from ..config import configure_console, load_config
 from ..config.paths import prepare_data
-from ..messages import SMM_ACTIONS, SMM_OFFLINE_TIMEOUT, SMM_REVOKED
+from ..messages import SMM_ACTIONS, SMM_REVOKED
 from .delivery import AccessPaused, _console_text
 from .history import LiveReplies
 from .navigation import test_navigation
@@ -132,7 +132,7 @@ async def main(base: Path | None = None, *, legacy: bool = False) -> None:
         raise SystemExit("Telethon introuvable : pip install telethon") from e
     session_file = runtime.BASE / "smm_session.session"
     runtime.CLIENT = TelegramClient(str(session_file), int(api_id), api_hash,
-                                    connection_retries=SMM_OFFLINE_TIMEOUT // 2, retry_delay=2)
+                                    connection_retries=None, retry_delay=2)
     print("📱 Connexion à TON compte Telegram : entre ton numéro international,")
     print("   puis saisis dans ce terminal le code reçu dans ton application Telegram.")
     print("   Une session existante sera réutilisée. N’envoie jamais ton code à un bot.")
