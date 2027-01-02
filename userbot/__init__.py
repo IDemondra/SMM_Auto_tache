@@ -135,6 +135,7 @@ RUN_TARGET = 0  # nombre de tâches demandé avec ▶ Commencer l'automatisation
 RUN_DONE = 0  # tâches prises en charge pendant la boucle en cours
 RUN_COUNTS: Counter[str] = Counter()
 RUN_BY_ACCOUNT: dict[str, Counter[str]] = defaultdict(Counter)
+LIKE_STREAK: dict = {"account": None, "count": 0}  # Like consécutifs du compte : alternance réel/visite seule
 RUN_DIAGNOSTICS = None
 SESSION_USER_ID = None
 RUN_PROGRESS = None

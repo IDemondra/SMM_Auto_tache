@@ -225,6 +225,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         task["verified"] = True
                 elif story:
                     await _view_story(page, story, check_access, viewer=viewer)
+                elif task.get("visit_only_like"):
+                    await runtime._run_step(page, {"scroll_down": 800})
                 elif not visit_only:
                     for txt in cfg.get("generic_click_texts", []):
                         if instagram:
@@ -259,7 +261,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         task["skip_reason"] = reason
                         return
                 completed = True
-                if instagram and (story or task.get("comment_confirmed") or (action == "like" and target)):
+                if instagram and (story or task.get("comment_confirmed")
+                                  or (action == "like" and target)) and not task.get("visit_only_like"):
                     task["action_confirmed"] = True
             except InstagramSessionChallenge:
                 raise

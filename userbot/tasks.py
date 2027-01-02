@@ -50,7 +50,8 @@ async def execute_task(task: dict) -> None:
             if task.get("action_started"):
                 if task["instruction"] == "follow":
                     task["verify_follow"] = True
-                elif task["instruction"] in ("like", "comment"):
+                elif task["instruction"] == "comment" or (
+                        task["instruction"] == "like" and not task.get("visit_only_like")):
                     task["verify_only"] = True
                 else:
                     raise
@@ -118,6 +119,15 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         if not single or not comment_text or not _comment_allowed():
             return "failed"
         task.update(comment_text=comment_text, comment_allowed=_comment_allowed)
+    visit_only_like = False
+    like_candidate = 0
+    if action == "like" and not verify_only:
+        # Alternance sur les Like consécutifs du même compte : réel, puis visite seule.
+        like_candidate = runtime.LIKE_STREAK["count"] + 1 if runtime.LIKE_STREAK["account"] == account else 1
+        visit_only_like = like_candidate % 2 == 0
+        task["visit_only_like"] = visit_only_like
+    elif action != "like":
+        runtime.LIKE_STREAK.update(account=None, count=0)
     task["verify_follow"] = verify_follow
     if verify_follow and runtime.RUN_PROGRESS:
         task["check_identity"] = True
@@ -208,6 +218,8 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         return "failed"
     # Le commentaire peut avoir son clavier dans un second message.
     _mark_validated((runtime.DISTRIBUTOR_ID, task_id if task_id is not None else msg.id, url), action, username)
+    if action == "like":
+        runtime.LIKE_STREAK.update(account=account, count=like_candidate)
     _count_executed_task(action, username)
     await _report_task_completed(action)
     return "next"
