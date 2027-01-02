@@ -7,6 +7,7 @@ from .. import automation, comments
 from .. import userbot as runtime
 from ..messages import SMM_TASK_TYPES
 from .accounts import pause_instagram
+from .diagnostics import error_kind, profile_name
 from .guards import account_blocked, check_task_allowed
 from .delivery import _button_index, _report_task_completed, _require_access, _send_task_action
 from .proofs import _send_proof
@@ -57,6 +58,15 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
     follow = action == "follow"
     notify = _comment_report if action == "comment" else runtime.report_owner
     task = automation.make_task(url, action, cfg=runtime.CFG, account=account)
+    username = profile_name(account)
+    diagnostics = runtime.RUN_DIAGNOSTICS if runtime.RUN_ACTIVE and username else None
+
+    async def diagnose(kind: str | None) -> bool:
+        if not diagnostics or not kind or runtime.STOP_REQUESTED:
+            return False
+        await diagnostics.report(username, action, kind, automation.action_label(task))
+        return True
+
     try:
         if action == "comment":
             if not single or not comment_text or not _comment_allowed():
@@ -71,9 +81,10 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
             return "failed"
         if task.get("skip_reason"):
             runtime.log.info("Action %s indisponible : %s", action, task["skip_reason"])
+            await diagnose(task.get("failure_kind"))
             return "skip"
         if action == "comment" and not task.get("comment_confirmed"):
-            raise RuntimeError("Commentaire non confirmé. Vérifie la publication avant de continuer.")
+            raise comments.CommentUnconfirmed("Commentaire non confirmé. Vérifie la publication avant de continuer.")
     except automation.InstagramSessionChallenge as error:
         profile = automation.login_profile_for(url, runtime.CFG, account=account)
         if profile is not None:
@@ -82,8 +93,12 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
             await runtime.report_owner("🔐 Vérification Instagram requise. Aucun profil identifié.")
         return "failed"
     except Exception as error:
-        reason = automation.failure_reason(error)
         runtime.log.warning("Tâche en échec (%s)", type(error).__name__)
+        if await diagnose(error_kind(error)):
+            return "failed"
+        if diagnostics:
+            diagnostics.success(username, action)
+        reason = automation.failure_reason(error)
         title = "Tâche ignorée" if runtime.RUN_ACTIVE else "Échec"
         message = f"⚠️ {title} · {automation.action_label(task)}\n{url}\n{reason}"
         await notify(message, photo=task.get("screenshot"))
@@ -97,10 +112,10 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         await runtime.report_owner(f"ℹ️ Plusieurs liens : validation manuelle nécessaire.\n{url}", photo=shot)
         return "failed"
     # La confirmation d’un Follow peut arriver après un changement de compte.
-    username = getattr(runtime.RUN_BROWSER, "_users", {}).get(account) or (account or "").partition(":")[2]
     if follow:
         if not shot and (verify_follow or not runtime.RUN_ACTIVE or not runtime.RUN_BROWSER or not account):
-            await runtime.report_owner(f"⚠️ Capture manquante : abonnement non validé.\n{url}")
+            if not await diagnose("proof"):
+                await runtime.report_owner(f"⚠️ Capture manquante : abonnement non validé.\n{url}")
             return "failed"
         key = (runtime.DISTRIBUTOR_ID, msg.id, url)
         runtime.PENDING_PROOF[key] = (shot, runtime.time.monotonic() + 600, runtime.AUTOMATION_TASK, username)
@@ -117,11 +132,14 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
             await _send_task_action(msg.click, index)
         except Exception as error:
             runtime.log.warning("Validation impossible (%s)", type(error).__name__)
-            await notify(f"⚠️ Impossible de confirmer la validation. Cette tâche ne compte pas.\n{url}", photo=shot)
+            if not await diagnose("validation"):
+                await notify(f"⚠️ Impossible de confirmer la validation. Cette tâche ne compte pas.\n{url}", photo=shot)
             return "failed"
     if follow:
         return "proof"
     if index is None:
+        if await diagnose("validation"):
+            return "failed"
         message = ("Commentaire publié, mais le bouton de validation est introuvable." if action == "comment"
                    else "Impossible de choisir le bouton de validation. Cette tâche ne compte pas.")
         await notify(f"⚠️ {message}\n{url}", photo=shot)
@@ -137,6 +155,8 @@ def _count_executed_task(action: str, username: str = "") -> None:
     """Comptabilise une tâche de la boucle ; l'objectif atteint arrête la série."""
     if not runtime.RUN_ACTIVE:
         return
+    if runtime.RUN_DIAGNOSTICS:
+        runtime.RUN_DIAGNOSTICS.success(username, action)
     runtime.RUN_BY_ACCOUNT[username][action] += 1
     runtime.RUN_COUNTS[action] += 1
     runtime.RUN_DONE = sum(runtime.RUN_COUNTS.values())

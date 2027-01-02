@@ -135,6 +135,7 @@ RUN_TARGET = 0  # nombre de tâches demandé avec ▶ Commencer l'automatisation
 RUN_DONE = 0  # tâches prises en charge pendant la boucle en cours
 RUN_COUNTS: Counter[str] = Counter()
 RUN_BY_ACCOUNT: dict[str, Counter[str]] = defaultdict(Counter)
+RUN_DIAGNOSTICS = None
 RUN_ACTIVE = False
 STOP_REQUESTED = False
 AUTOMATION_TASK = None

@@ -16,6 +16,7 @@ from .accounts import (
     _retry_profiles,
 )
 from .delivery import AccessPaused, _note_flood_wait, _require_access, _skip_task
+from .diagnostics import RunDiagnostics
 from .guards import _process_flagged, account_blocked
 from .history import guarded_history, live_replies
 from .parsing import extract_task_urls
@@ -183,6 +184,7 @@ async def _automation_loop(controller: int, start_sent: asyncio.Event | None = N
         if runtime.LIVE_REPLIES:
             runtime.LIVE_REPLIES.clear()
         runtime.RUN_MENU = account_menu
+        runtime.RUN_DIAGNOSTICS = RunDiagnostics()
         retry = account_menu.retry
         domain = _network_domain()
         limit = runtime.CFG.get("instagram_tasks_per_account", 0) if domain == "instagram.com" else 0
@@ -320,6 +322,7 @@ async def _automation_loop(controller: int, start_sent: asyncio.Event | None = N
     finally:
         stopped = runtime.STOP_REQUESTED
         runtime.RUN_MENU = None
+        runtime.RUN_DIAGNOSTICS = None
         if runtime.LIVE_REPLIES:
             runtime.LIVE_REPLIES.clear()
         if runtime.RUN_BROWSER is not None:

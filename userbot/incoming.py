@@ -16,6 +16,7 @@ from .accounts import (
     _network_domain,
 )
 from .delivery import _button_index, _require_access, _report_task_completed, _send_task_action, _skip_task
+from .diagnostics import profile_name
 from .guards import _process_flagged, account_blocked
 from .parsing import extract_task_urls, guess_action, parse_reward
 from .proofs import _back_after_proof, _requests_proof, _send_proof
@@ -171,6 +172,10 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
                     if (not runtime.RUN_ACTIVE or action != "follow" or not selected or key != runtime.LAST_TASK
                             or key in runtime.PENDING_PROOF or key in runtime.COMPLETE_PENDING or _pending_account(key) != selected):
                         continue
+                elif runtime.RUN_ACTIVE and runtime.RUN_DIAGNOSTICS and runtime.RUN_DIAGNOSTICS.paused(profile_name(selected), action):
+                    if db_new_skip(msg.id, "", action):
+                        return await _skip_task(msg, action)
+                    return
                 await automation.wait_between_tasks(runtime.LAST_FINISHED, runtime.CFG)
                 _require_access()
                 if runtime.STOP_REQUESTED:

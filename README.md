@@ -163,7 +163,7 @@ PY
 Le propriétaire saute la demande de PIN à l’étape 2. Connecte le compte Telegram correspondant à `OWNER_ID` dans le terminal de SMM. L’accès est permanent. Le menu **⚙️ Administration** remplace **🔑 Renouveler** pour ce compte. Instagram reste sur cet appareil.
 
 1. Aucun fichier de configuration n’est requis. Pour régler une variable facultative (`SMM_DRY_RUN`, `SMM_ACCOUNT_USERNAME`…), copie `.env.example` vers `data/.env` depuis la racine du compagnon.
-2. Dans ton chat privé avec [DemondraBot](https://t.me/DemondraBot), envoie `/start`, appuie sur **🔑 Demander un PIN**, puis choisis ton offre : **essai gratuit de 30 minutes** (une seule fois par compte) ou **abonnement de 30 jours**. L’administrateur reçoit ta demande et te transmet un PIN de 8 chiffres : saisis-le ici, en privé, dans les 15 minutes. Ne le confonds pas avec le code de connexion Telegram et ne l’envoie jamais dans un groupe.
+2. Dans ton chat privé avec [DemondraBot](https://t.me/DemondraBot), envoie `/start`, appuie sur **🔑 Demander un PIN**, puis choisis l’**essai gratuit de 30 minutes** (une seule fois par compte) ou l’**abonnement de 30 jours**. Après approbation par l’administrateur, le bot t’envoie un PIN de 8 chiffres. Renvoie-le dans ce même chat privé dans les 15 minutes. Ne communique jamais ton code de connexion Telegram. Sans réponse sous 24 h, tu peux refaire ta demande.
 3. Lance `python -m smm`. À la première connexion, saisis ton numéro et le code Telegram dans le terminal du compagnon. La session est réutilisée aux lancements suivants.
 4. Laisse le terminal ouvert et envoie `/start` à DemondraBot. Ouvre **📊 Mon statut** pour vérifier la connexion, puis **🔐 Authentification** → **➕ Ajouter un compte Instagram** pour connecter ton premier compte.
 
@@ -173,7 +173,7 @@ Le compagnon attend l’accord de DemondraBot avant d’écouter les tâches. Il
 
 **📊 Mon statut** affiche ton offre, la date et l’heure d’expiration en UTC et le temps restant, même si le compagnon est arrêté. Touche à nouveau le bouton pour actualiser le décompte. Sous 24 heures, il indique les heures et minutes restantes. Un accès permanent n’a pas d’échéance.
 
-Touche **🔑 Renouveler**, sélectionne l’abonnement et envoie le nouveau PIN en privé. Les 30 jours s’ajoutent au temps restant. Si ton accès expire ou est retiré, le compagnon s’arrête et ta session Telegram reste sur ton appareil. Pour revenir, touche **🔑 Demander un PIN**. **🆔 Mon ID** affiche l’identifiant à communiquer à l’administrateur. Les commandes `/start`, `/id`, `/code` et `/statut` restent disponibles.
+Le bot te rappelle l’échéance de ton abonnement 3 jours puis 24 h avant son expiration, même si SMM est hors ligne. Touche **🔑 Renouveler** et renvoie en privé le nouveau PIN reçu après approbation. Les 30 jours s’ajoutent au temps restant. Si ton accès expire ou est retiré, le compagnon s’arrête et ta session Telegram reste sur ton appareil. Pour revenir, touche **🔑 Demander un PIN**. **🆔 Mon ID** affiche l’identifiant à communiquer à l’administrateur. Les commandes `/start`, `/id`, `/code` et `/statut` restent disponibles.
 
 **🤖 Automatisation SMM** regroupe **▶ Commencer l’automatisation**, **🔢 Tâches par compte** et **📈 Mes statistiques**.
 
@@ -183,6 +183,8 @@ Quand ton compagnon est connecté, deux boutons apparaissent sous **🆔 Mon ID*
 - **🗑 Supprimer ma session Telegram** arrête SMM et efface la session de cet appareil si tu touches **🗑 Confirmer le retrait** dans les deux minutes. Tu peux aussi choisir **‹ Annuler**. Ton compte Telegram, tes conversations et tes profils Instagram restent intacts. Attends la confirmation dans le terminal avant de relancer `python -m smm` et de saisir ton numéro et ton code Telegram.
 
 ## Automatisation Instagram
+
+Après trois échecs consécutifs de même cause reconnue, SMM suspend l’action concernée pendant 5 minutes sur ce profil. Les autres actions et profils restent disponibles. Une réussite remet le compteur à zéro. Le diagnostic reste en mémoire sur l’appareil et disparaît à la fin de la série. Il ne conserve ni lien, ni texte, ni capture.
 
 Au démarrage, le compagnon relève les pseudos des comptes Instagram connectés sur cet appareil. Il utilise ceux que propose aussi [SMM Kingdom](https://t.me/SmmKingdomTasksBot). Si le distributeur attend déjà un compte, le compagnon reprend à cet écran. Pour associer un profil à un libellé précis du menu, renseigne `distributor_label`. Pour épingler un compte connecté, indique son pseudo dans `SMM_ACCOUNT_USERNAME`.
 

@@ -52,6 +52,7 @@ async def _verify_follow_proof(page, task: dict, cfg: dict, prof: dict) -> bool:
                 and login_profile_for(page.url, cfg, account=task.get("account")) is prof):
             return True
     task["skip_reason"] = "Abonnement non confirmé sur le profil demandé."
+    task["failure_kind"] = "uncertain"
     return False
 
 
@@ -214,6 +215,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                                                          comments.CommentUnavailable, comments.CommentUnconfirmed)):
                     raise
                 task["skip_reason"] = str(error)
+                task["failure_kind"] = "button" if isinstance(error, (MissingActionButton, comments.CommentUnavailable)) else "uncertain"
             finally:
                 # En série, seul le Follow exige une preuve de réussite.
                 # Ne jamais transmettre une page de sécurité ou de connexion Instagram.
