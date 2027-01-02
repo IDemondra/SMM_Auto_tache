@@ -171,8 +171,42 @@ async def _open_mobile_comments(page, target, media: str, mobile: bool = False) 
             pass
 
 
-async def publish(page, url: str, text: str, *, db, profile: str, allowed, mobile: bool = False) -> None:
-    """Soumet une fois et confirme la présence du commentaire après rechargement."""
+async def _own_comment(matches, username: str, media: str) -> bool:
+    """Le pseudo doit être celui de l'auteur de cette ligne, jamais une mention ou une réponse voisine."""
+    if not username or not re.fullmatch(r"[A-Za-z0-9_.]{1,30}", username):
+        return False
+    return await matches.evaluate_all(r"""(texts, {user, media}) => texts.some(text => {
+        if (text.closest('a, header, nav, figcaption, h1, [role="textbox"]')) return false;
+        const items = 'li, [role="listitem"], [data-comment-id]';
+        const item = text.closest(items);
+        for (let row = text.parentElement; row; row = row.parentElement) {
+            if (row.matches('ul, ol, article, main, body, [role="list"], [role="dialog"]')) break;
+            const links = [...row.querySelectorAll('a[href]')].filter(a =>
+                a.closest(items) === item && a.getClientRects().length && !a.closest('header, nav'));
+            const refs = links.map(a => a.pathname.match(/^\/(?:p|reel|tv)\/([^/]+)\/c\//)).filter(Boolean);
+            // Hors liste, exiger un lien de commentaire ou une ligne datée avec « Répondre ».
+            if (row !== item && !refs.length) {
+                if (row.querySelectorAll('time').length !== 1 ||
+                    ![...row.querySelectorAll('button, [role="button"]')].some(b =>
+                        /^(reply|répondre)$/i.test(b.innerText.trim()))) continue;
+            }
+            if (refs.length > 1 || refs.some(ref => ref[1] !== media)) return false;
+            const authors = links.filter(a => a.innerText.trim() &&
+                (a.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+                /^\/[a-z0-9_.]{1,30}\/?$/i.test(a.pathname));
+            if (authors.length !== 1) return false;
+            const [author] = authors;
+            return /^https:\/\/(?:(?:www|m)\.)?instagram\.com$/.test(author.origin) &&
+                author.pathname.split('/')[1].toLowerCase() === user &&
+                author.innerText.trim().toLowerCase() === user;
+        }
+        return false;
+    })""", {"user": username.lower(), "media": media})
+
+
+async def publish(page, url: str, text: str, *, db, profile: str, allowed,
+                  username: str = "", mobile: bool = False) -> None:
+    """Confirme un commentaire du compte actif ou le soumet une seule fois."""
     from playwright.async_api import Error as PlaywrightError
     from playwright.async_api import TimeoutError as PlaywrightTimeout
 
@@ -188,13 +222,19 @@ async def publish(page, url: str, text: str, *, db, profile: str, allowed, mobil
     visible_comment = page.get_by_text(text, exact=True).and_(
         page.locator(":visible:not(form *, [contenteditable], [contenteditable] *)"))
     try:
+        target = editor.or_(visible_comment)
         if mobile:
-            await _open_mobile_comments(page, editor, media, mobile)
-        await editor.wait_for(state="visible", timeout=30000 if mobile else 8000)
+            await _open_mobile_comments(page, target, media, mobile)
+        await target.first.wait_for(state="visible", timeout=30000 if mobile else 8000)
         if not allowed() or not on_post():
             raise RuntimeError("Publication du commentaire annulée.")
         if await visible_comment.count():
-            raise RuntimeError("Ce commentaire est déjà visible sur la publication.")
+            if not await _own_comment(visible_comment, username, media):
+                raise RuntimeError("Commentaire déjà visible. Impossible de confirmer que ce profil en est l’auteur.")
+            if not allowed() or not on_post():
+                raise RuntimeError("Confirmation du commentaire annulée.")
+            _reserve(db, profile, media, url)
+            return
         await editor.fill(text, timeout=15000 if mobile else 5000)
     except PlaywrightTimeout as error:
         raise CommentUnavailable("Zone de commentaire indisponible.") from error

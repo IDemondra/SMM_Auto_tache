@@ -45,7 +45,7 @@ class TaskBrowser:
     def set_profiles(self, profiles: dict[str, str]) -> None:
         self._users = {key: name for name, key in profiles.items()}
 
-    async def check_user(self, prof):
+    async def check_user(self, prof) -> str:
         issue = instagram_session_issue(self._page.url)
         if issue:
             raise InstagramSessionChallenge(issue)
@@ -53,8 +53,10 @@ class TaskBrowser:
         alias = str(prof.get("distributor_label") or "").strip()
         viewer = await self._page.evaluate(_INSTAGRAM_VIEWER)
         if not viewer:
-            if self._verified_key == key or alias or not verified_profile_label(prof):
-                return
+            if self._verified_key == key:
+                return self._observed.get(key, "") if alias else self._users[key]
+            if alias or not verified_profile_label(prof):
+                return ""
             # Un pseudo repris du menu doit être confirmé avant la première action de cette session.
             check = await self._page.context.new_page()
             try:
@@ -67,6 +69,7 @@ class TaskBrowser:
         if viewer.casefold() != expected.casefold():
             raise RuntimeError("Le compte Instagram actif a changé. Vérifie le profil avant de reprendre.")
         self._verified_key = key
+        return viewer
 
     async def close(self):
         self._page = self._key = self._verified_key = None

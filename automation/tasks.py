@@ -130,8 +130,9 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 needs_session = keep or verify_follow or task.get("auth_requested") or comment_text is not None
                 if needs_session and not task.get("session_cookies"):
                     raise RuntimeError("Connexion non confirmée : vérifie la session du réseau.")
-                if keep or verify_follow:
-                    await browser.check_user(prof)
+                viewer = ""
+                if keep or verify_follow or (series and comment_text is not None):
+                    viewer = await browser.check_user(prof)
                 if target:
                     # Instagram peut servir une page indisponible (404/410 ou erreur 200)
                     # sous une autre URL : l’indisponibilité prime sur la redirection.
@@ -169,7 +170,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 elif comment_text is not None:
                     await comments.publish(page, task["url"], comment_text, db=comment_db,
                                            profile=profile_key(prof), allowed=task["comment_allowed"],
-                                           mobile=_mobile_mode(cfg))
+                                           username=viewer, mobile=_mobile_mode(cfg))
                     task["comment_confirmed"] = True
                 elif story:
                     await _view_story(page, story, check_access)
