@@ -243,6 +243,10 @@ async def _navigate(client, entity, network: str, timeout: float, interval: floa
         reviewed.update(_account_label_key(label) for label in candidates
                         if distributor_account_status(text, label) == "review")
     candidates = [label for label in candidates if _account_label_key(label) not in reviewed]
+    preferred = getattr(account_menu, "preferred", "")
+    if preferred and runtime.RUN_PROGRESS and profiles.get(preferred) == runtime.RUN_PROGRESS.account:
+        candidates.sort(key=lambda label: _account_label_key(label) != preferred)
+        excluded.discard(preferred)
     account = next((label for label in candidates if _account_label_key(label) not in excluded), "")
     step3 = []
     if account and not runtime.STOP_REQUESTED:

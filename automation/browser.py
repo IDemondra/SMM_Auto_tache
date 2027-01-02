@@ -41,6 +41,7 @@ class TaskBrowser:
         self._verified_key = None
         self.set_profiles(profiles)
         self._observed = {}
+        self.crashed = False
 
     def set_profiles(self, profiles: dict[str, str]) -> None:
         self._users = {key: name for name, key in profiles.items()}
@@ -80,6 +81,7 @@ class TaskBrowser:
 
     def _crashed(self, page):
         if page is self._page:
+            self.crashed = True
             self._key = None
 
     @asynccontextmanager
@@ -88,6 +90,7 @@ class TaskBrowser:
 
         directory = profile_path(base, prof["user_data_dir"]).resolve() if prof and prof.get("user_data_dir") else None
         key = (profile_key(prof), directory) if keep else None
+        self.crashed = False
         success = False
         try:
             if not keep or key != self._key or self._page.is_closed():
@@ -119,6 +122,8 @@ class TaskBrowser:
                 if keep:
                     page.on("crash", self._crashed)
             yield self._page
+            if self.crashed:
+                raise RuntimeError("Page crashed")
             success = True
         finally:
             if not keep or not success:

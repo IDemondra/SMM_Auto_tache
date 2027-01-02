@@ -35,6 +35,7 @@ SMM_OFFLINE_PREFIX = "🔌 Arrêt du compagnon"
 SMM_REPORT_PREFIX = "DemondraBot · 📣 Rapport compagnon : "
 SMM_SYNC_PREFIX = "DemondraBot · 📊 État compagnon : "  # synchro silencieuse, rien à afficher
 SMM_ACCESS_PREFIX = "smm1:"
+SMM_RESUME_PREFIX = "smm-resume:"
 SMM_ACCESS_TTL = 90
 SMM_REVOKED = ("🔒 L’administrateur a retiré ton accès SMM. Ton compagnon ne peut plus exécuter de tâches.\n"
                "Pour demander un nouvel accès, envoie /code.")

@@ -238,7 +238,7 @@ async def _wait_for_comment(matches, username: str, media: str, *, mobile: bool)
 
 
 async def publish(page, url: str, text: str, *, db, profile: str, allowed,
-                  username: str = "", mobile: bool = False, resolve_username=None) -> None:
+                  username: str = "", mobile: bool = False, resolve_username=None, verify_only: bool = False) -> None:
     """Confirme un commentaire du compte actif ou le soumet une seule fois."""
     from playwright.async_api import Error as PlaywrightError
     from playwright.async_api import TimeoutError as PlaywrightTimeout
@@ -268,8 +268,11 @@ async def publish(page, url: str, text: str, *, db, profile: str, allowed,
             if not allowed() or not on_post():
                 raise RuntimeError("Confirmation du commentaire annulée.")
             if authorship == "own":
-                _reserve(db, profile, media, url)
+                if not verify_only:
+                    _reserve(db, profile, media, url)
                 return
+        if verify_only:
+            raise CommentUnconfirmed("Le commentaire de ce profil n’a pas pu être confirmé. Aucun nouvel envoi.")
         await editor.fill(text, timeout=15000 if mobile else 5000)
     except PlaywrightTimeout as error:
         raise CommentUnavailable("Zone de commentaire indisponible.") from error

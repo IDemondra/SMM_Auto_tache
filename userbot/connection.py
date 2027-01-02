@@ -14,6 +14,7 @@ from ..access import REVOKED, CompanionAccess
 from ..config import configure_console, load_config
 from ..config.paths import prepare_data
 from ..messages import SMM_ACTIONS, SMM_REVOKED
+from . import checkpoint
 from .delivery import AccessPaused, _console_text
 from .history import LiveReplies
 from .navigation import test_navigation
@@ -139,6 +140,10 @@ async def main(base: Path | None = None, *, legacy: bool = False) -> None:
     print("   La session sera sauvegardée localement et révocable dans Telegram.")
     try:
         await runtime.CLIENT.start()  # Téléphone, code et éventuel mot de passe saisis localement.
+        identity = await runtime.CLIENT.get_me(input_peer=True)
+        if not identity or not identity.user_id:
+            raise SystemExit("Compte Telegram introuvable. Reconnecte la session du compagnon.")
+        runtime.SESSION_USER_ID = identity.user_id
         try:
             entity = await runtime.resolve_distributor(runtime.CLIENT, target)
         except RuntimeError as error:
@@ -148,6 +153,7 @@ async def main(base: Path | None = None, *, legacy: bool = False) -> None:
             raise SystemExit("L'identifiant configuré ne correspond pas à un bot Telegram.")
         await runtime.listen(entity)
     finally:
+        runtime.SESSION_USER_ID = None
         if runtime.SHUTDOWN_TASK is not None:
             if await runtime.SHUTDOWN_TASK:
                 try:
@@ -250,6 +256,9 @@ async def listen(entity) -> None:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if access.revoked.is_set():
+            checkpoint.clear()
+        runtime.RUN_PROGRESS = runtime.RESUME_TOKEN = None
         runtime.PENDING_PROOF.clear()
         runtime.COMPLETE_PENDING.clear()
         runtime.PROOF_BACK_SENT.clear()
@@ -290,6 +299,7 @@ async def _run_session(entity, access: CompanionAccess, handlers: set) -> None:
 
     runtime.log.info("Compagnon connecté. Dans @DemondraBot, envoie /start puis touche 📊 Mon statut.")
     await runtime._send_state_sync(access.peer.id)
+    await checkpoint.offer()
 
     @runtime.CLIENT.on(events.MessageEdited(chats=entity, incoming=True, forwards=False))
     @runtime.CLIENT.on(events.NewMessage(chats=entity, outgoing=True, pattern=r"(?i)^/fix_"))

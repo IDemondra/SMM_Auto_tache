@@ -24,8 +24,50 @@ def _check_access() -> None:
 async def execute_task(task: dict) -> None:
     _require_access()
     task["check_access"] = _check_access
-    await automation.execute_task(task, cfg=runtime.CFG, base=runtime.BASE, screenshots=runtime.BASE / "screenshots",
-                                  comment_db=runtime.DB_PATH, browser=runtime.RUN_BROWSER)
+    browser = runtime.RUN_BROWSER
+    for attempt in range(3):
+        try:
+            await automation.execute_task(task, cfg=runtime.CFG, base=runtime.BASE, screenshots=runtime.BASE / "screenshots",
+                                          comment_db=runtime.DB_PATH, browser=browser)
+            return
+        except automation.InstagramSessionChallenge:
+            raise
+        except Exception as error:
+            if (attempt == 2 or not browser or not runtime.RUN_ACTIVE or runtime.DRY_RUN
+                    or not _browser_lost(error, browser) or (task.get("scenario") or {}).get("steps")):
+                raise
+            # Un crash pendant un clic peut survenir après sa prise en compte.
+            if task.get("action_started"):
+                if task["instruction"] == "follow":
+                    task["verify_follow"] = True
+                elif task["instruction"] in ("like", "comment"):
+                    task["verify_only"] = True
+                else:
+                    raise
+            _check_access()
+            await browser.close()
+            await runtime._wait_while_running(attempt + 1)
+            _check_access()
+            if not runtime.RUN_ACTIVE or account_blocked(task.get("account")) or browser is not runtime.RUN_BROWSER:
+                raise
+            task["reopened"] = True
+            for key in ("screenshot", "skip_reason", "failure_kind", "comment_confirmed", "verified", "requested"):
+                task.pop(key, None)
+            runtime.log.info("Chromium interrompu. Réouverture %d/2 avec vérification du profil.", attempt + 1)
+
+
+def _browser_lost(error: Exception, browser) -> bool:
+    if getattr(browser, "crashed", False) is True:
+        return True
+    for cause in (error, error.__cause__, error.__context__):
+        if cause is None:
+            continue
+        detail = str(cause).casefold()
+        if type(cause).__name__ == "TargetClosedError" or any(
+                msg in detail for msg in ("page crashed", "target page, context or browser has been closed",
+                                          "browser has been closed", "browser disconnected")):
+            return True
+    return False
 
 
 def _comment_allowed() -> bool:
@@ -46,7 +88,7 @@ async def _comment_report(text: str, photo: str | None = None) -> None:
 
 async def execute_and_validate(msg, url: str, action: str, *, single: bool, account=None,
                                comment_text: str | None = None, verify_follow: bool = False,
-                               task_id: int | None = None) -> runtime.TaskResult:
+                               task_id: int | None = None, verify_only: bool = False) -> runtime.TaskResult:
     """Termine l’action dans le navigateur avant d’envoyer sa validation au distributeur."""
     _require_access()
     if runtime.DRY_RUN:
@@ -73,6 +115,10 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
                 return "failed"
             task.update(comment_text=comment_text, comment_allowed=_comment_allowed)
         task["verify_follow"] = verify_follow
+        if verify_follow and runtime.RUN_PROGRESS:
+            task["check_identity"] = True
+        if verify_only:
+            task["verify_only"] = True
         timeout = automation.task_timeout(runtime.CFG)
         await asyncio.wait_for(runtime.execute_task(task), timeout=timeout)
         _require_access()
@@ -82,6 +128,8 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         if task.get("skip_reason"):
             runtime.log.info("Action %s indisponible : %s", action, task["skip_reason"])
             await diagnose(task.get("failure_kind"))
+            return "skip"
+        if task.get("verify_only") and not task.get("verified"):
             return "skip"
         if action == "comment" and not task.get("comment_confirmed"):
             raise comments.CommentUnconfirmed("Commentaire non confirmé. Vérifie la publication avant de continuer.")
@@ -129,6 +177,9 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         index = _button_index(msg, allowed)
     if index is not None:
         try:
+            # Ne jamais répéter une validation dont Telegram n’a pas confirmé la réception.
+            if runtime.RUN_PROGRESS and not follow:
+                runtime.RUN_PROGRESS.finish_attempt(task_id if task_id is not None else msg.id)
             await _send_task_action(msg.click, index)
         except Exception as error:
             runtime.log.warning("Validation impossible (%s)", type(error).__name__)
@@ -145,7 +196,7 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         await notify(f"⚠️ {message}\n{url}", photo=shot)
         return "failed"
     # Le commentaire peut avoir son clavier dans un second message.
-    _mark_validated((runtime.DISTRIBUTOR_ID, task_id if task_id is not None else msg.id, url), action)
+    _mark_validated((runtime.DISTRIBUTOR_ID, task_id if task_id is not None else msg.id, url), action, username)
     _count_executed_task(action, username)
     await _report_task_completed(action)
     return "next"

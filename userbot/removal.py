@@ -61,6 +61,9 @@ def _purge_history(db, key: str, names: set[str]) -> list[tuple]:
     db.execute("BEGIN IMMEDIATE")
     tables = {row[0] for row in db.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}
     pending = []
+    if "run_checkpoint" in tables:
+        from . import checkpoint
+        checkpoint.remove_profile(db, key, names)
     if "instagram_restrictions" in tables:
         db.execute("DELETE FROM instagram_restrictions WHERE account=?", (key,))
     if "distributor_holds" in tables:

@@ -234,6 +234,7 @@ class AccountMenu:
 
     def __init__(self):
         self.starting = True
+        self.preferred = ""
         self.deferred: list[tuple[int, dict]] = []
         self.retry: list[tuple[int, dict]] = []
         self.offered: list[str] = []

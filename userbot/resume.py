@@ -20,7 +20,7 @@ from .guards import account_blocked
 from .history import guarded_history
 from .parsing import _flatten_buttons, extract_task_urls, guess_action, is_task_offer
 from .proofs import _requests_proof
-from .storage import db_new_task, last_task_profile
+from .storage import db_new_task, interrupted_task, last_task_profile
 
 
 class ResumeUnavailable(RuntimeError):
@@ -147,7 +147,20 @@ async def resume_tasks(recent, profiles, menu):
         if len(urls) != 1 or _domain_for_url(urls[0]) != "instagram.com":
             break
         action = guess_action(comments.message_text(msg), urls[0])
-        if action not in SMM_TASK_TYPES or not db_new_task(msg.id, urls[0], action, record=False):
+        if action not in SMM_TASK_TYPES:
+            break
+        if not db_new_task(msg.id, urls[0], action, record=False):
+            state = runtime.RUN_PROGRESS
+            if not tasks and state and interrupted_task(msg.id, urls[0], action, state.account):
+                owner = _task_owner(m for m in recent if m.id < msg.id)
+                if owner is not None and owner[0] != state.label:
+                    return [], ""
+                while state.label not in profiles and menu.deferred and not runtime.STOP_REQUESTED:
+                    await menu.find_more(profiles)
+                if (profiles.get(state.label) == state.account and not account_blocked(state.account)
+                        and state.label not in menu.reviewed and state.label not in runtime.FLAGGED_ACCOUNTS):
+                    return [msg], state.label
+                return [], ""
             break
         tasks.append(msg)
     if not tasks:

@@ -16,6 +16,7 @@ from ..messages import (
     SMM_REMOVE_PREFIX,
     TASK_COUNT_HINT,
 )
+from . import checkpoint
 from .auth import _account_lines, _companion_state, start_auth
 from .delivery import _require_access
 from .relay import _shutdown_companion
@@ -43,17 +44,28 @@ async def control_automation(command: str, controller: int) -> None:
         await runtime._send_controller_notice(runtime.CLIENT, controller, _statistics_text())
         return
     if command == "stop":
+        checkpoint.clear()
         if runtime.RUN_ACTIVE or (runtime.AUTOMATION_TASK is not None and not runtime.AUTOMATION_TASK.done()):
             runtime.STOP_REQUESTED = True
             return  # La boucle envoie le bilan avec le nombre définitif de tâches.
         await runtime._send_state_sync(controller)
         await runtime._send_controller_notice(runtime.CLIENT, controller, "Aucune automatisation en cours.")
         return
-    if not command.startswith("start:"):
-        return
-    raw = command.removeprefix("start:")
-    if not re.fullmatch(r"[0-9]{1,5}", raw) or (count := int(raw)) > 10000:
-        await runtime._send_controller_notice(runtime.CLIENT, controller, TASK_COUNT_HINT)
+    action, _, raw = command.partition(":")
+    saved = None
+    if action in ("resume", "discard"):
+        if not raw or raw != runtime.RESUME_TOKEN or runtime.RUN_ACTIVE:
+            return await runtime._send_controller_notice(runtime.CLIENT, controller, "Choix de reprise expiré.")
+        saved = checkpoint.load()
+        if saved is None or action == "discard":
+            checkpoint.clear()
+            text = "Série abandonnée." if saved else "La sauvegarde a expiré."
+            return await runtime._send_controller_notice(runtime.CLIENT, controller, text)
+        count = saved.target
+    elif action == "start":
+        if not re.fullmatch(r"[0-9]{1,5}", raw) or (count := int(raw)) > 10000:
+            return await runtime._send_controller_notice(runtime.CLIENT, controller, TASK_COUNT_HINT)
+    else:
         return
     if runtime.DRY_RUN:
         await runtime._send_controller_notice(
@@ -72,8 +84,15 @@ async def control_automation(command: str, controller: int) -> None:
     elif runtime.TASK_LOCK.locked():
         reply = "⏳ Une tâche est en cours. Relance ▶ Commencer l'automatisation dès qu'elle est terminée."
     else:
-        runtime.RUN_TARGET, runtime.RUN_DONE = count, 0
+        runtime.RUN_PROGRESS = saved or checkpoint.begin(count)
+        runtime.RESUME_TOKEN = None
+        runtime.RUN_TARGET, runtime.RUN_DONE = count, saved.done if saved else 0
         runtime.RUN_COUNTS.clear()
+        runtime.RUN_BY_ACCOUNT.clear()
+        if saved:
+            for name, counts in saved.by_account.items():
+                runtime.RUN_BY_ACCOUNT[name].update(counts)
+                runtime.RUN_COUNTS.update(counts)
         runtime.SELECTED_ACCOUNT = None
         runtime.RUN_ACTIVE = True
         runtime.STOP_REQUESTED = False
@@ -83,6 +102,9 @@ async def control_automation(command: str, controller: int) -> None:
                  "⏹ Stop pour l’arrêter."
                  if not count else
                  f"▶ Automatisation commencée. Arrêt après {count} tâche{'s' if count > 1 else ''} validée{'s' if count > 1 else ''}.")
+        if saved:
+            remaining = f"{count - saved.done} restantes." if count else "Sans limite."
+            reply = f"▶ Série reprise. {saved.done} tâche(s) validée(s). {remaining}"
     try:
         await runtime._send_state_sync(controller)
         await runtime._send_controller_notice(runtime.CLIENT, controller, reply)
@@ -119,7 +141,7 @@ async def control(text: str, controller: int) -> None:
     if text.startswith("DemondraBot · "):
         text = _legacy_command(text)
     action, separator, argument = text.partition(":")
-    if text in ("stop", "stats") or action == "start":
+    if text in ("stop", "stats") or action in ("start", "resume", "discard"):
         return await control_automation(text, controller)
     if action == "fix":
         if SMM_FIX_COMMAND.fullmatch(argument):
@@ -166,6 +188,7 @@ async def control(text: str, controller: int) -> None:
     if separator:
         return
     if action in ("disconnect", "removeaccount"):
+        checkpoint.clear()
         runtime.STOP_REQUESTED = True
         # Telethon annule ce gestionnaire pendant disconnect().
         runtime.SHUTDOWN_TASK = asyncio.create_task(

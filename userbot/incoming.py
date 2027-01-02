@@ -20,7 +20,7 @@ from .diagnostics import profile_name
 from .guards import _process_flagged, account_blocked
 from .parsing import extract_task_urls, guess_action, parse_reward
 from .proofs import _back_after_proof, _requests_proof, _send_proof
-from .storage import _discard_follow, _mark_validated, _pending_account, db_new_skip, db_new_task
+from .storage import _discard_follow, _mark_validated, _pending_account, db_new_skip, db_new_task, interrupted_task
 from .tasks import _comment_allowed, _count_executed_task, execute_and_validate
 
 
@@ -47,6 +47,8 @@ async def on_message(msg, account=None) -> runtime.TaskResult | None:
 async def _handle_message(msg, account) -> runtime.TaskResult | None:
     _require_access()
     await _process_flagged([msg])
+    if runtime.RESUME_TOKEN and not runtime.RUN_ACTIVE:
+        return
     if (runtime.GUARD.paused or account_blocked(account or runtime.SELECTED_ACCOUNT)
             or (runtime.GUARD.resume_after and getattr(msg, "id", 0) <= runtime.GUARD.resume_after)):
         return
@@ -115,8 +117,9 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
                     runtime.log.warning("Confirmation Follow non envoyée (%s)", type(error).__name__)
                     await runtime.report_owner(f"⚠️ Capture envoyée. Impossible de confirmer la réception de la validation finale.\n{key[2]}")
                     return "failed"
-                _mark_validated(key, "follow")
-                if pending.run is not None and pending.run is runtime.AUTOMATION_TASK:
+                current_run = pending.run is not None and pending.run is runtime.AUTOMATION_TASK
+                _mark_validated(key, "follow", pending.username if current_run else None)
+                if current_run:
                     _count_executed_task("follow", pending.username)
                 pending.confirmed = True
                 pending.cleanup()
@@ -166,7 +169,9 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
                 selected = account or _account_key_for(domain)
                 if domain == "instagram.com" and (not selected or account_blocked(selected)):
                     continue
-                verify_follow = not db_new_task(msg.id, url, action, record=False)
+                reserved = not db_new_task(msg.id, url, action, record=False)
+                verify_only = reserved and interrupted_task(msg.id, url, action, selected)
+                verify_follow = reserved and not verify_only
                 if verify_follow:
                     key = (runtime.DISTRIBUTOR_ID, msg.id, url)
                     if (not runtime.RUN_ACTIVE or action != "follow" or not selected or key != runtime.LAST_TASK
@@ -191,15 +196,21 @@ async def _handle_message(msg, account) -> runtime.TaskResult | None:
                         return
                     if not comment_text:
                         runtime.log.warning("Commentaire ignoré car le texte ou la publication est ambigu.")
+                        if verify_only:
+                            runtime.RUN_PROGRESS.finish_attempt(msg.id)
+                            return await _skip_task(msg, action)
                         if db_new_skip(msg.id, url, action):
                             return await _skip_task(msg, action)
                         return
                     if _button_index(msg, runtime.VALIDATE_WORDS) is None:
                         validation_message = text_message
-                if verify_follow or db_new_task(msg.id, url, action, account=selected if runtime.RUN_ACTIVE else None):
+                if reserved or db_new_task(msg.id, url, action, account=selected if runtime.RUN_ACTIVE else None):
                     result = await execute_and_validate(
                         validation_message, url, action, single=len(urls) == 1,
-                        account=selected, comment_text=comment_text, verify_follow=verify_follow, task_id=msg.id)
+                        account=selected, comment_text=comment_text, verify_follow=verify_follow, task_id=msg.id,
+                        verify_only=verify_only)
+                    if runtime.RUN_PROGRESS:
+                        runtime.RUN_PROGRESS.finish_attempt(msg.id)
                     runtime.LAST_FINISHED = runtime.time.monotonic()
                     if runtime.GUARD.paused or account_blocked(selected):
                         _discard_follow(msg.id)

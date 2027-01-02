@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from .. import userbot as runtime
 from ..messages import SMM_TASK_TYPES
+from . import checkpoint
 
 HISTORY_LIMIT = 200
 
@@ -47,6 +48,7 @@ def db_init_seen() -> None:
         db.execute("CREATE TABLE IF NOT EXISTS last_task_profile (distributor INTEGER PRIMARY KEY,"
                    " message_id INTEGER NOT NULL, url TEXT NOT NULL, account TEXT NOT NULL, label TEXT NOT NULL)")
         _init_restrictions(db)
+        checkpoint.init_db(db)
         db.commit()
 
 
@@ -78,6 +80,9 @@ def db_action_counts() -> dict[str, int]:
 
 def db_new_task(message_id: int, url: str, action: str, *, record: bool = True, account=None) -> bool:
     """Vérifie le doublon ; ne réserve une tâche réelle qu'au moment de la lancer."""
+    if runtime.RUN_PROGRESS and runtime.RUN_PROGRESS.pending == message_id:
+        # Même si le distributeur a édité le lien, ce message a déjà pu déclencher une action.
+        return False
     prefix = f"{'dry' if runtime.DRY_RUN else 'live'}:{runtime.DISTRIBUTOR_ID}:{message_id}:"
     key = prefix + url
     blocked_by = (key, key) if runtime.DRY_RUN else (f"{message_id}:{url}", prefix + "skip")
@@ -96,6 +101,8 @@ def db_new_task(message_id: int, url: str, action: str, *, record: bool = True, 
             label = getattr(runtime.RUN_BROWSER, "_users", {}).get(account)
             if runtime.RUN_ACTIVE and isinstance(label, str) and label:
                 db.execute("INSERT OR REPLACE INTO last_task_profile VALUES (?, ?, ?, ?, ?)", (*binding, label))
+                if runtime.RUN_PROGRESS:
+                    runtime.RUN_PROGRESS.reserve(db, message_id, action, account)
         return cur.rowcount == 1
 
 
@@ -106,7 +113,19 @@ def last_task_profile():
                           (runtime.DISTRIBUTOR_ID,)).fetchone()
 
 
-def _mark_validated(key, action: str) -> None:
+def interrupted_task(mid: int, url: str, action: str, account: str) -> bool:
+    state = runtime.RUN_PROGRESS
+    if (not runtime.RUN_ACTIVE or not state or action not in ("like", "comment")
+            or (mid, action, account) != (state.pending, state.action, state.account)):
+        return False
+    if last_task_profile() != (mid, url, account, state.label):
+        return False
+    with closing(sqlite3.connect(runtime.DB_PATH)) as db:
+        return db.execute("SELECT 1 FROM seen WHERE key=? AND action='pending'",
+                          (f"live:{runtime.DISTRIBUTOR_ID}:{mid}:{url}",)).fetchone() is not None
+
+
+def _mark_validated(key, action: str, username=None) -> None:
     """Enregistrer une seule fois la validation et borner les deux historiques dans la même transaction."""
     if action not in SMM_TASK_TYPES:
         return
@@ -118,6 +137,8 @@ def _mark_validated(key, action: str) -> None:
             updated = db.execute("UPDATE seen SET action=? WHERE key=? AND action='pending'", (action, task))
             if not updated.rowcount:
                 return
+            if runtime.RUN_PROGRESS and username is not None and runtime.RUN_ACTIVE:
+                runtime.RUN_PROGRESS.validated(db, username, action)
             # Au premier succès, reprendre les anciennes validations avant de nettoyer les réservations.
             if not db.execute("SELECT 1 FROM recent_validations WHERE distributor=? LIMIT 1", (distributor,)).fetchone():
                 previous = _seen_actions(db, prefix, exclude=task)

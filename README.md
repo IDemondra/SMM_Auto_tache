@@ -169,7 +169,7 @@ Le propriétaire saute la demande de PIN à l’étape 2. Connecte le compte Tel
 
 Si le compagnon est hors ligne, `/start` te rappelle la commande à lancer. Vérifie que la console utilise bien le compte qui a validé le PIN. Chaque installation garde sa session Telegram et ses profils de navigateur en local. Pour un autre compte Telegram, installe le compagnon dans un dossier séparé.
 
-Le compagnon attend l’accord de DemondraBot avant d’écouter les tâches. Il vérifie ensuite ton accès toutes les 30 secondes, sans message dans la conversation. Si le bot ne répond plus pendant 90 secondes, le compagnon s’arrête. Vérifie ta connexion et relance-le une fois le bot disponible. Si une ancienne console s’est fermée brutalement, attends au maximum 90 secondes avant de relancer.
+Le compagnon attend l’accord de DemondraBot avant d’écouter les tâches. Il vérifie ensuite ton accès toutes les 30 secondes, sans message dans la conversation. En cas de coupure, il suspend la série et vérifie régulièrement le retour de l’accès. Si une ancienne console s’est fermée brutalement, attends au maximum 90 secondes avant de relancer.
 
 **📊 Mon statut** affiche ton offre, la date et l’heure d’expiration en UTC et le temps restant, même si le compagnon est arrêté. Touche à nouveau le bouton pour actualiser le décompte. Sous 24 heures, il indique les heures et minutes restantes. Un accès permanent n’a pas d’échéance.
 
@@ -184,7 +184,17 @@ Quand ton compagnon est connecté, deux boutons apparaissent sous **🆔 Mon ID*
 
 ## Automatisation Instagram
 
-Après trois échecs consécutifs de même cause reconnue, SMM suspend l’action concernée pendant 5 minutes sur ce profil. Les autres actions et profils restent disponibles. Une réussite remet le compteur à zéro. Le diagnostic reste en mémoire sur l’appareil et disparaît à la fin de la série. Il ne conserve ni lien, ni texte, ni capture.
+SMM gère chaque erreur dès qu’elle se produit. Si la même cause reconnue se répète trois fois sur une action et un profil, il suspend cette combinaison pendant 5 minutes. Une réussite remet le compteur à zéro. Les publications indisponibles ne comptent pas comme des pannes. Les compteurs d’erreurs restent en mémoire sur l’appareil et disparaissent à la fin de la série.
+
+### Reprendre une série interrompue
+
+Après une coupure réseau, la série reprend automatiquement une fois l’accès confirmé. Après la fermeture imprévue du programme, relance `python -m smm` sur le même appareil avec le même compte Telegram. Touche **▶ Reprendre** ou **🗑 Abandonner** dans le message privé du bot. Par exemple, pour 83 tâches validées sur 200, il en reste 117. Les séries sans limite peuvent aussi reprendre. Le serveur et le compagnon doivent tous deux prendre en charge cette fonction.
+
+Le compagnon conserve une seule série dans `data/smm_tasks.db` pendant 24 h après la dernière mise à jour. Il retrouve les compteurs, les profils déjà essayés et le quota restant du dernier profil s’il est toujours disponible. La sauvegarde réutilise les références des tâches déjà présentes en local. Elle ne copie ni texte, ni lien, ni capture, ni diagnostic. **Stop**, une déconnexion volontaire, l’abandon ou l’objectif atteint la suppriment. Commencer une nouvelle série la remplace.
+
+Si Chromium se ferme pendant une tâche, SMM tente de le rouvrir au maximum deux fois et vérifie la session. Après un clic possible, il vérifie le Like, l’abonnement ou le commentaire du profil sans répéter l’action. S’il ne peut pas confirmer le résultat, il passe la tâche. Une Story interrompue reste ignorée. Une validation Telegram dont l’envoi est incertain ne sera pas renvoyée automatiquement.
+
+### Profils et rotation
 
 Au démarrage, le compagnon relève les pseudos des comptes Instagram connectés sur cet appareil. Il utilise ceux que propose aussi [SMM Kingdom](https://t.me/SmmKingdomTasksBot). Si le distributeur attend déjà un compte, le compagnon reprend à cet écran. Pour associer un profil à un libellé précis du menu, renseigne `distributor_label`. Pour épingler un compte connecté, indique son pseudo dans `SMM_ACCOUNT_USERNAME`.
 

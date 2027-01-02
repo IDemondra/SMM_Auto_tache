@@ -7,6 +7,7 @@ import random
 from .. import automation, comments
 from .. import userbot as runtime
 from ..messages import automation_summary, distributor_account_status, summary_parts
+from . import checkpoint
 from .accounts import (
     _NO_AVAILABLE_ACCOUNT,
     AccountMenu,
@@ -143,6 +144,8 @@ async def _next_round(reason: str, tried: set[str], profiles: dict[str, str],
     runtime.log.info("%s Pause de %d s avant le prochain passage.", reason, delay)
     await runtime._wait_while_running(delay)
     tried.clear()
+    if runtime.RUN_PROGRESS:
+        runtime.RUN_PROGRESS.select("", "", 0, tried)
     if retry and runtime.RUN_ACTIVE and not runtime.STOP_REQUESTED and runtime.CLIENT is not None:
         async with runtime.TASK_LOCK:
             _require_access()
@@ -168,8 +171,10 @@ async def _automation_loop(controller: int, start_sent: asyncio.Event | None = N
     """Boucle précise : RUN_TARGET tâches exactement, ou sans limite si RUN_TARGET vaut 0."""
     from telethon.errors import FloodWaitError
 
-    runtime.RUN_BY_ACCOUNT.clear()
-    tried: set[str] = set()
+    progress = runtime.RUN_PROGRESS
+    if not progress:
+        runtime.RUN_BY_ACCOUNT.clear()
+    tried = set(progress.tried) if progress else set()
     started = runtime.time.monotonic()
     navigating = False
     continuation = []
@@ -189,10 +194,19 @@ async def _automation_loop(controller: int, start_sent: asyncio.Event | None = N
         domain = _network_domain()
         limit = runtime.CFG.get("instagram_tasks_per_account", 0) if domain == "instagram.com" else 0
         account_target = 0
+        if progress:
+            limit = progress.limit
+            account_target = progress.through
+            if progress.label and (not limit or runtime.RUN_DONE < account_target):
+                account_menu.preferred = progress.label
         async with runtime.TASK_LOCK:
             profiles = await runtime._rotation_profiles(domain, retry=retry, menu=account_menu)
         runtime.RUN_BROWSER = automation.TaskBrowser(profiles)
         runtime.BLOCKED_ACCOUNTS.clear()
+        while account_menu.preferred and account_menu.preferred not in profiles and account_menu.deferred:
+            if runtime.STOP_REQUESTED or not runtime.RUN_ACTIVE:
+                break
+            await account_menu.find_more(profiles)
         while runtime.RUN_ACTIVE and not runtime.STOP_REQUESTED and (not runtime.RUN_TARGET or runtime.RUN_DONE < runtime.RUN_TARGET):
             try:
                 _require_access()
@@ -262,6 +276,7 @@ async def _automation_loop(controller: int, start_sent: asyncio.Event | None = N
                     runtime.log.info("Première tâche SMM reçue après %.1f s.", runtime.time.monotonic() - started)
                     started = None
                 if chosen:
+                    account_menu.preferred = ""
                     if not tried:
                         account_menu.announced = ""
                     deja = _account_label_key(chosen) in tried
@@ -272,6 +287,14 @@ async def _automation_loop(controller: int, start_sent: asyncio.Event | None = N
                         account_target = runtime.RUN_DONE + limit
                     elif not limit:
                         account_target = 0
+                    if runtime.RUN_PROGRESS:
+                        label = _account_label_key(chosen)
+                        key = profiles.get(label)
+                        if not key or (deja and (label, key) != (progress.label, progress.account)):
+                            runtime.SELECTED_ACCOUNT = None
+                            await _back_at_limit(entity)
+                            continue
+                        progress.select(label, key, account_target, tried)
                     unavailable = next((status for msg in steps
                                         if (status := distributor_account_status(comments.message_text(msg), chosen))), None)
                     if unavailable:
@@ -323,6 +346,10 @@ async def _automation_loop(controller: int, start_sent: asyncio.Event | None = N
         stopped = runtime.STOP_REQUESTED
         runtime.RUN_MENU = None
         runtime.RUN_DIAGNOSTICS = None
+        if runtime.RUN_PROGRESS:
+            if not cancelled and (stopped or runtime.RUN_TARGET and runtime.RUN_DONE >= runtime.RUN_TARGET):
+                checkpoint.clear()
+            runtime.RUN_PROGRESS = None
         if runtime.LIVE_REPLIES:
             runtime.LIVE_REPLIES.clear()
         if runtime.RUN_BROWSER is not None:
