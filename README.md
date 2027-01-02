@@ -243,6 +243,10 @@ Le compagnon regroupe les réussites dans le bilan final. Il affiche le total de
 
 Pour **Like**, **Story** et **Commentaire**, si le navigateur se ferme après confirmation de l’action, le compagnon signale l’incident et envoie **Completed**. Si le contenu a disparu, si Instagram redirige vers une autre publication ou si l’action reste incertaine, il signale le problème et choisit **Skip**. Une tâche ignorée ne compte pas dans l’objectif.
 
+Pour les tâches **Like** consécutives du même compte, le compagnon alterne entre un Like réel et une visite sans clic avec un seul défilement de 800 px. Il envoie **Completed** dans les deux cas. La console distingue les deux opérations. Le total des tâches **Like** inclut les visites sans clic.
+
+Un changement de compte, une autre action ou une nouvelle série rétablit le Like réel au tour suivant. Une tâche Like ignorée sur le même compte ne fait pas avancer l’alternance. La reprise d’une série sauvegardée conserve le tour prévu.
+
 Si Instagram demande une reconnexion ou une vérification, le compagnon suspend le profil concerné. Vérifie le compte dans **🔐 Authentification** avant de réessayer.
 
 Si SMM Kingdom attribue à nouveau une tâche, le compagnon vérifie l’état affiché par Instagram pour le compte sélectionné. Un **Like** déjà présent est validé sans recliquer sur le cœur. Pour **Follow the profile**, si Instagram affiche déjà **Abonné(e)** ou **Following**, le compagnon prend une nouvelle capture du profil sans modifier l’abonnement. Une demande d’abonnement en attente ne suffit pas.

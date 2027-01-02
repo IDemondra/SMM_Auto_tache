@@ -113,7 +113,10 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
         story = _instagram_story_username(task["url"])
     verify_follow = task.get("verify_follow", False)
     verify_only = task.get("verify_only", False)
+    visit_only_like = action == "like" and task.get("visit_only_like", False)
+    read_only = visit_only or verify_only or visit_only_like
     recovering = verify_only or task.get("reopened", False) or task.get("check_identity", False)
+    allow_login = not (read_only or verify_follow or recovering or comment_text is not None)
     if verify_only and (not target or action not in ("like", "comment")
                         or (action == "comment" and not comment_text)):
         raise RuntimeError("La tâche interrompue ne peut pas être vérifiée sans nouvelle action.")
@@ -127,7 +130,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
             capture_allowed = not instagram
             navigated = False
             try:
-                login = {} if visit_only or verify_follow or recovering or comment_text is not None else cfg.get("login", {})
+                login = cfg.get("login", {}) if allow_login else {}
                 host = web_host(task["url"], secure=True)
                 if login.get("enabled") and host and host == web_host(login["url"], secure=True):
                     user, password = os.getenv("SITE_USERNAME", ""), os.getenv("SITE_PASSWORD", "")
@@ -161,8 +164,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 if prof:
                     if login_profile_for(page.url, cfg, account=account) is not prof:
                         raise RuntimeError("Redirection vers un domaine inattendu.")
-                    if (not verify_follow and not recovering and comment_text is None
-                            and (not keep or prof.get("username_selector"))):
+                    if allow_login and (not keep or prof.get("username_selector")):
                         require = bool(task.get("auth_requested") or task.get("instruction_steps"))
                         task["auth_done"] = await runtime._do_auth(page, prof, task["url"], require=require)
                         if login_profile_for(page.url, cfg, account=account) is not prof:
@@ -177,7 +179,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     if action_at is not None:
                         await _wait_for_action(action_at, check_access)
                     task["session_cookies"] = await runtime._session_cookie_names(page, prof)
-                needs_session = keep or verify_follow or recovering or task.get("auth_requested") or comment_text is not None
+                needs_session = (keep or visit_only_like or verify_follow or recovering
+                                 or task.get("auth_requested") or comment_text is not None)
                 if needs_session and not task.get("session_cookies"):
                     raise RuntimeError("Connexion non confirmée : vérifie la session du réseau.")
                 viewer = ""
@@ -198,7 +201,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     return
                 if check_access:
                     check_access()
-                if not visit_only and not verify_only:
+                if not read_only:
                     await runtime._dismiss_interstitial(page)
                 if verify_only and action == "like":
                     step = parse_instruction("like")[1][0]
@@ -225,7 +228,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         task["verified"] = True
                 elif story:
                     await _view_story(page, story, check_access, viewer=viewer)
-                elif task.get("visit_only_like"):
+                elif visit_only_like:
                     await runtime._run_step(page, {"scroll_down": 800})
                 elif not visit_only:
                     for txt in cfg.get("generic_click_texts", []):
@@ -262,7 +265,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         return
                 completed = True
                 if instagram and (story or task.get("comment_confirmed")
-                                  or (action == "like" and target)) and not task.get("visit_only_like"):
+                                  or (action == "like" and target and not visit_only_like)):
                     task["action_confirmed"] = True
             except InstagramSessionChallenge:
                 raise
@@ -305,7 +308,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                                 task["screenshot"] = str(shot)
                     except Exception as e:
                         runtime.log.warning("Capture impossible (%s)", type(e).__name__)
-                if completed and not visit_only and not keep and not verify_only:
+                if completed and not keep and not read_only:
                     try:  # passage humain : un scroll aléatoire avant de quitter la page
                         fraction = random.uniform(0.4, 1.0)
                         await page.evaluate(

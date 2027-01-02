@@ -32,6 +32,11 @@ def _enabled():
             and all(type(uid) is int and uid > 0 for uid in _identity()))
 
 
+def prepare_like_streak(streak: dict, action: str, account: str | None) -> None:
+    if action != "like" or streak.get("account") != account:
+        streak.update(account=None, count=0)
+
+
 @dataclass
 class RunProgress:
     expires_at = 0
@@ -44,6 +49,7 @@ class RunProgress:
     through: int = 0
     pending: int = 0
     action: str = ""
+    like_streak: dict = field(default_factory=lambda: {"account": None, "count": 0})
 
     @property
     def done(self):
@@ -58,6 +64,9 @@ class RunProgress:
                 and self.action in ("", "like", "comment")
                 and bool(self.action) == bool(self.pending)
                 and (not self.pending or (self.label and self.account))
+                and isinstance(self.like_streak, dict)
+                and isinstance(self.like_streak.get("account"), (str, type(None)))
+                and type(self.like_streak.get("count")) is int and self.like_streak["count"] >= 0
                 and isinstance(self.by_account, dict)
                 and all(isinstance(row, dict) and all(k in SMM_TASK_TYPES and type(n) is int and n > 0
                                                      for k, n in row.items()) for row in self.by_account.values())
@@ -83,6 +92,8 @@ class RunProgress:
         self.save()
 
     def reserve(self, db, mid, action, account):
+        # Enregistrer la rupture de la série même si le navigateur s'arrête en cours de tâche.
+        prepare_like_streak(self.like_streak, action, account)
         # Les Follow ont déjà leur propre réservation. Une Story ne se rejoue pas.
         if account == self.account and action in ("like", "comment"):
             self.pending, self.action = mid, action

@@ -7,6 +7,7 @@ from .. import automation, comments
 from .. import userbot as runtime
 from ..messages import SMM_TASK_TYPES
 from .accounts import pause_instagram
+from .checkpoint import prepare_like_streak
 from .diagnostics import error_kind, profile_name
 from .guards import account_blocked, check_task_allowed, notify_owner
 from .delivery import _button_index, _report_task_completed, _require_access, _send_task_action
@@ -119,15 +120,15 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         if not single or not comment_text or not _comment_allowed():
             return "failed"
         task.update(comment_text=comment_text, comment_allowed=_comment_allowed)
-    visit_only_like = False
-    like_candidate = 0
-    if action == "like" and not verify_only:
-        # Alternance sur les Like consécutifs du même compte : réel, puis visite seule.
-        like_candidate = runtime.LIKE_STREAK["count"] + 1 if runtime.LIKE_STREAK["account"] == account else 1
-        visit_only_like = like_candidate % 2 == 0
-        task["visit_only_like"] = visit_only_like
-    elif action != "like":
-        runtime.LIKE_STREAK.update(account=None, count=0)
+    if runtime.RUN_PROGRESS:
+        streak = runtime.RUN_PROGRESS.like_streak
+    else:
+        streak = runtime.LIKE_STREAK
+        prepare_like_streak(streak, action, account)
+    if action == "like":
+        # Une vérification réussie à la reprise confirme un Like réel, sans le rejouer.
+        like_candidate = 1 if verify_only else streak["count"] + 1
+        task["visit_only_like"] = like_candidate % 2 == 0
     task["verify_follow"] = verify_follow
     if verify_follow and runtime.RUN_PROGRESS:
         task["check_identity"] = True
@@ -216,12 +217,12 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
                    else "Impossible de choisir le bouton de validation. Cette tâche ne compte pas.")
         await notify(f"⚠️ {message}\n{url}", photo=shot)
         return "failed"
+    if action == "like":
+        streak.update(account=account, count=like_candidate)
     # Le commentaire peut avoir son clavier dans un second message.
     _mark_validated((runtime.DISTRIBUTOR_ID, task_id if task_id is not None else msg.id, url), action, username)
-    if action == "like":
-        runtime.LIKE_STREAK.update(account=account, count=like_candidate)
     _count_executed_task(action, username)
-    await _report_task_completed(action)
+    await _report_task_completed("like_visit" if task.get("visit_only_like") else action)
     return "next"
 
 
