@@ -155,26 +155,31 @@ async def _open_mobile_comments(page, editor, matches, media: str):
         page.get_by_role("link", name=_VIEW_COMMENTS)).or_(page.get_by_role("button", name=_VIEW_COMMENTS))
     # Sur mobile réel (Termux lent), l'ouverture du volet ou la page /comments/ dépassent souvent 8 s.
     await editor.or_(matches).or_(button).or_(more).first.wait_for(state="visible", timeout=30000)
-    in_panel = matches.and_(page.locator('[role="dialog"] *, dialog *'))
-    if await editor.count() and await _on_screen(page, editor):
-        return in_panel if await in_panel.count() else matches
-    # Un aperçu sur la publication peut déjà contenir le texte sans montrer son auteur.
-    opener = (button if await button.count() else more).first
+    panel = page.locator('dialog:visible, [role="dialog"]:visible')
+    in_panel = matches.and_(panel.locator("*"))
     preview = await matches.count()
-    if preview and not await opener.count():
-        return matches
-    href = await opener.get_attribute("href", timeout=8000)
-    if href and post_id(urljoin(page.url, href), allow_comments=True) != media:
-        raise RuntimeError("Ouverture des commentaires annulée.")
-    await opener.click(timeout=10000)
-    if href:
-        # Le lien charge la page /comments/ : laisser la navigation se terminer avant l'éditeur.
-        try:
-            await page.wait_for_load_state("domcontentloaded", timeout=15000)
-        except PlaywrightTimeout:
-            pass
-    if preview:
-        await editor.or_(in_panel).first.wait_for(state="visible", timeout=30000)
+    if not await editor.count() or not await _on_screen(page, editor):
+        opener = (button if await button.count() else more).first
+        if preview and not await opener.count():
+            return matches
+        href = await opener.get_attribute("href", timeout=8000)
+        if href and post_id(urljoin(page.url, href), allow_comments=True) != media:
+            raise RuntimeError("Ouverture des commentaires annulée.")
+        await opener.click(timeout=10000)
+        if href:
+            try:
+                await page.wait_for_load_state("domcontentloaded", timeout=15000)
+            except PlaywrightTimeout:
+                pass
+        await editor.or_(in_panel if preview else matches).first.wait_for(state="visible", timeout=30000)
+
+    # Le champ peut apparaître avant les auteurs, avec l'aperçu encore visible derrière.
+    if await panel.filter(has=editor).count():
+        loading = panel.locator('[aria-busy="true"], [role="progressbar"]:visible')
+        await loading.first.wait_for(state="detached", timeout=30000)
+        if preview:
+            await in_panel.first.wait_for(state="visible", timeout=30000)
+        return in_panel
     return in_panel if await in_panel.count() else matches
 
 

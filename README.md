@@ -1,10 +1,10 @@
 # Compagnon SMM
 
-Le compagnon exécute les tâches sur l’appareil où tu lances `python -m smm`. Utilise le compte Telegram autorisé par ton PIN. Tu peux piloter cette console depuis un autre appareil connecté au même compte. Un seul compagnon peut tourner à la fois pour ce compte.
+Le compagnon exécute les tâches sur l’appareil où tu lances `python -m smm`. Utilise le compte Telegram autorisé par ton PIN ou le compte propriétaire défini par `OWNER_ID`. Tu peux piloter cette console depuis un autre appareil connecté au même compte. Un seul compagnon peut tourner à la fois pour ce compte.
 
 ## Conditions d’utilisation
 
-Usage personnel uniquement, avec ton propre compte Telegram autorisé par PIN. L’accès peut être retiré à tout moment par l’administrateur. Ne redistribue pas ce logiciel ni une version modifiée, et ne partage jamais tes sessions, cookies ou PIN. Le texte complet est dans [LICENSE](LICENSE).
+Usage personnel uniquement, avec ton propre compte Telegram autorisé. L’accès peut être retiré à tout moment par l’administrateur. Ne redistribue pas ce logiciel ni une version modifiée, et ne partage jamais tes sessions, cookies ou PIN. Le texte complet est dans [LICENSE](LICENSE).
 
 ## Installation
 
@@ -160,6 +160,8 @@ PY
 
 ## Connexion
 
+Le propriétaire saute la demande de PIN à l’étape 2. Connecte le compte Telegram correspondant à `OWNER_ID` dans le terminal de SMM. L’accès est permanent. Le menu **⚙️ Administration** remplace **🔑 Renouveler** pour ce compte. Instagram reste sur cet appareil.
+
 1. Aucun fichier de configuration n’est requis. Pour régler une variable facultative (`SMM_DRY_RUN`, `SMM_ACCOUNT_USERNAME`…), copie `.env.example` vers `data/.env` depuis la racine du compagnon.
 2. Dans ton chat privé avec [DemondraBot](https://t.me/DemondraBot), envoie `/start`, appuie sur **🔑 Demander un PIN**, puis choisis ton offre : **essai gratuit de 30 minutes** (une seule fois par compte) ou **abonnement de 30 jours**. L’administrateur reçoit ta demande et te transmet un PIN de 8 chiffres : saisis-le ici, en privé, dans les 15 minutes. Ne le confonds pas avec le code de connexion Telegram et ne l’envoie jamais dans un groupe.
 3. Lance `python -m smm`. À la première connexion, saisis ton numéro et le code Telegram dans le terminal du compagnon. La session est réutilisée aux lancements suivants.
@@ -177,7 +179,7 @@ Touche **🔑 Renouveler**, sélectionne l’abonnement et envoie le nouveau PIN
 
 Quand ton compagnon est connecté, deux boutons apparaissent sous **🆔 Mon ID** dans le clavier principal.
 
-- **🔌 Déconnecter Telegram (session conservée)** arrête le programme SMM et conserve ta session sur cet appareil. Relance `python -m smm` dans le terminal pour reprendre.
+- **🔌 Déconnexion du compagnon** arrête le programme SMM et conserve ta session sur cet appareil. Relance `python -m smm` dans le terminal pour reprendre.
 - **🗑 Supprimer ma session Telegram** arrête SMM et efface la session de cet appareil si tu touches **🗑 Confirmer le retrait** dans les deux minutes. Tu peux aussi choisir **‹ Annuler**. Ton compte Telegram, tes conversations et tes profils Instagram restent intacts. Attends la confirmation dans le terminal avant de relancer `python -m smm` et de saisir ton numéro et ton code Telegram.
 
 ## Automatisation Instagram

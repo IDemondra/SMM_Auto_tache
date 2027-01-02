@@ -1,4 +1,4 @@
-"""Authentification et synchronisation des comptes avec le serveur."""
+"""Authentification et état des profils sur cet appareil."""
 from __future__ import annotations
 
 import asyncio
@@ -203,7 +203,7 @@ async def _run_auth(prof: dict, label: str, controller: int, created: bool = Fal
 
 
 async def start_auth(domain: str, label: str, controller: int, account=None, *, open_existing: bool = False) -> None:
-    """Connexion manuelle sur CET appareil, déclenchée uniquement par le bot vérifié."""
+    """Connexion manuelle dans le navigateur de cet appareil."""
     prof = automation.find_login_profile(domain, runtime.CFG, account=account)
     if open_existing:
         key = f"{domain}:{account.casefold()}" if account else domain
@@ -234,7 +234,6 @@ async def start_auth(domain: str, label: str, controller: int, account=None, *, 
     connected = runtime.connected_accounts()
     key = automation.profile_key(prof)
     if key in connected and not open_existing:
-        # Même logique que côté admin : déjà connecté, pas de fenêtre inutile.
         await runtime._send_controller_notice(
             runtime.CLIENT, controller,
             f"✅ {label} est déjà connecté sur cet appareil.\n"
@@ -250,7 +249,7 @@ async def start_auth(domain: str, label: str, controller: int, account=None, *, 
             runtime.CLIENT, controller,
             "⏳ Une tâche SMM ou une automatisation est en cours. Attends la fin ou touche Stop avant de te connecter.")
         return
-    # Réserver la connexion avant le premier envoi : Telethon traite les commandes en parallèle.
+    # Réserver la connexion avant le premier await.
     runtime.AUTH_TASK = asyncio.current_task()
     try:
         await runtime._send_controller_notice(

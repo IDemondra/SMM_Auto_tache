@@ -6,7 +6,7 @@ import base64
 import secrets
 
 from .. import userbot as runtime
-from ..messages import SMM_ACCESS_PREFIX, SMM_OFFLINE_PREFIX, SMM_REPORT_PREFIX
+from ..messages import SMM_ACCESS_PREFIX, SMM_REPORT_PREFIX
 
 
 async def _send_companion_payload(client, controller: int, text: str) -> None:
@@ -45,17 +45,20 @@ async def _shutdown_companion(controller: int, *, remove_session: bool) -> bool:
         reply = ("🗑 Le compagnon s’arrête pour supprimer la session Telegram de cet appareil.\n"
                  "Attends la confirmation dans le terminal, puis relance python -m smm pour te connecter.")
     try:
-        await _send_companion_payload(runtime.CLIENT, controller, SMM_OFFLINE_PREFIX)
         await _send_companion_payload(runtime.CLIENT, controller, SMM_REPORT_PREFIX + reply)
     except Exception as error:
         runtime.log.warning("Arrêt du compagnon non signalé (%s)", type(error).__name__)
     finally:
-        await runtime.CLIENT.disconnect()
+        try:
+            if runtime.ACCESS is not None:
+                await runtime.ACCESS.close()
+        finally:
+            await runtime.CLIENT.disconnect()
     return remove_session
 
 
 async def _report_distributor_missing(client, target: str | int) -> None:
-    """Fait relayer par DemondraBot le résultat de la recherche du distributeur."""
+    """La recherche du distributeur précède l’ouverture de la session SMM."""
     if isinstance(target, int):
         message = ("❌ Je n’ai pas retrouvé le bot de tâches SMM avec l’identifiant configuré.\n"
                    "Ouvre sa conversation sur ce compte Telegram, puis relance le compagnon.")
@@ -65,8 +68,4 @@ async def _report_distributor_missing(client, target: str | int) -> None:
             label = f"@{runtime.DEFAULT_DISTRIBUTOR_USERNAME}"
         message = (f"❌ Je n’ai pas trouvé {label} sur Telegram.\n"
                    "Vérifie son nom d’utilisateur, puis relance le compagnon.")
-    try:
-        controller = await runtime.resolve_controller(client, -1)
-        await runtime._send_controller_notice(client, controller.id, message)
-    except Exception as error:
-        runtime.log.warning("Signalement du distributeur introuvable impossible (%s)", type(error).__name__)
+    print(message, flush=True)

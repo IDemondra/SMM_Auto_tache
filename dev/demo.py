@@ -67,7 +67,7 @@ async def main():
         smm.CFG = {"inter_task_delay_max_seconds": 0, "logins": [{"domain": "instagram.com"}]}
 
         async def fake_report(text, photo=None):
-            await say("📨 RAPPORT -> toi, via @DemondraBot :")
+            await say("📨 Rapport local")
             for line in text.splitlines():
                 print(f"[{stamp()}]    {line}", flush=True)
 

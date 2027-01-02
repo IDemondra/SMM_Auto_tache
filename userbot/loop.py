@@ -331,7 +331,6 @@ async def _automation_loop(controller: int, start_sent: asyncio.Event | None = N
             # La navigation peut démarrer immédiatement. Seul le bilan doit attendre l’annonce de départ.
             if start_sent is not None:
                 await start_sent.wait()
-            # Le bot construit le clavier du bilan avec le dernier état reçu.
             await runtime._send_state_sync(controller)
         if not cancelled:
             if runtime.RUN_TARGET and runtime.RUN_DONE >= runtime.RUN_TARGET:

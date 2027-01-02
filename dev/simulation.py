@@ -2,7 +2,6 @@
 """Simulation isolée du userbot SMM : faux messages du distributeur,
 faux client Telegram. Lancer avec python -m smm.dev.simulation."""
 import asyncio
-import base64
 import os
 import shutil
 import subprocess
@@ -32,7 +31,6 @@ class FakeMsg:
 class FakeClient:
     def __init__(self):
         self.sent = []
-        self._parts = {}
         self.files = []
         self.messages = [SimpleNamespace(id=10, text="ancien message", out=False, buttons=[])]
 
@@ -40,20 +38,9 @@ class FakeClient:
         return list(reversed(self.messages[-limit:]))
 
     async def inline_query(self, peer, query, *, entity=None):
-        prefix, action, session, index, total, chunk = query.split(":", 5)
-        if (prefix, action) != ("smm1", "x"):
-            raise ValueError("Requête de simulation inconnue")
-        parts = self._parts.setdefault(session, {})
-        parts[int(index)] = chunk
-        if len(parts) == int(total):
-            encoded = "".join(parts[i] for i in range(len(parts)))
-            del self._parts[session]
-            payload = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode()
-            await self.receive_payload(peer, payload)
+        _, operation, session, index, _, _ = query.split(":", 5)
+        assert operation == "x"
         return [SimpleNamespace(result=SimpleNamespace(id=f"{session}:{index}:ok"))]
-
-    async def receive_payload(self, peer, payload):
-        self.sent.append((peer, payload))
 
     async def get_entity(self, target):
         raise RuntimeError("Could not find the input entity (simulation)")
@@ -96,6 +83,15 @@ class FakeClient:
 
 async def simulate():
     reports = []
+    notices = []
+
+    async def display(_client, _controller, text):
+        notices.append(text)
+
+    async def close():
+        smm.ACCESS.active = False
+
+    smm._send_controller_notice = display
     executed = []
 
     async def fake_report(text, photo=None):
@@ -109,7 +105,7 @@ async def simulate():
     smm.execute_task = fake_execute
     smm.CLIENT = FakeClient()
     smm.CONTROLLER_ID = smm.DEFAULT_CONTROLLER_ID
-    smm.ACCESS = SimpleNamespace(active=True)
+    smm.ACCESS = SimpleNamespace(active=True, close=close)
     smm.DISTRIBUTOR_ID = 424242
     smm.NETWORK = "instagram"
     os.environ.pop("SMM_ACCOUNT_USERNAME", None)
@@ -203,13 +199,13 @@ async def simulate():
     await asyncio.wait_for(smm.AUTOMATION_TASK, timeout=15)
     assert len(executed) == avant_boucle + 2, executed
     assert smm.RUN_DONE == 2 and smm.RUN_TARGET == 2 and not smm.RUN_ACTIVE
-    assert any("2/2" in t for _, t in smm.CLIENT.sent), smm.CLIENT.sent
+    assert any("2/2" in t for t in notices), notices
     assert [t for entity, t in smm.CLIENT.sent if entity == 424242][-5:] == [
         "📝Tasks📝", "Instagram", "compte_x", "✅Completed", "✅Completed",
     ]
     print("[OK] boucle précise : 2 tâches validées à la suite puis arrêt à l'objectif")
 
-    # Authentification locale relayée par DemondraBot : fenêtre simulée, aucun navigateur
+    # Authentification dans une fenêtre locale simulée.
     async def fake_open_auth(prof, *, wait_for_close):
         assert prof["domain"] == "instagram.com", prof
         assert wait_for_close is True
@@ -218,18 +214,18 @@ async def simulate():
     smm._open_auth_window = fake_open_auth
     vrai_connected = smm.connected_accounts
     smm.connected_accounts = lambda: ["instagram.com"]
-    avant_deja = len(smm.CLIENT.sent)
+    avant_deja = len(notices)
     await smm.control("auth:instagram.com", smm.CONTROLLER_ID)
     smm.connected_accounts = vrai_connected
-    deja_replies = [t for _, t in smm.CLIENT.sent[avant_deja:]]
+    deja_replies = notices[avant_deja:]
     assert smm.AUTH_TASK is None
     assert any("déjà connecté sur cet appareil" in t and "Aucune connexion nécessaire" in t
                for t in deja_replies), deja_replies
     print("[OK] auth client déjà connecté : aucune fenêtre rouverte, changement par le terminal indiqué")
-    avant_auth = len(smm.CLIENT.sent)
+    avant_auth = len(notices)
     await smm.control("auth:instagram.com", smm.CONTROLLER_ID)
     await smm.AUTH_TASK
-    auth_replies = [t for _, t in smm.CLIENT.sent[avant_auth:]]
+    auth_replies = notices[avant_auth:]
     assert any("Ouverture de la fenêtre Instagram" in t for t in auth_replies), auth_replies
     assert any("Instagram connecté" in t for t in auth_replies), auth_replies
     assert any("Telegram : connecté" in t and "Instagram : connecté" in t
@@ -243,15 +239,11 @@ async def simulate():
     assert "✅ Instagram @alice : connecté (session présente)" in lignes_multi, lignes_multi
     assert "❌ Instagram @bob : non connecté" in lignes_multi, lignes_multi
     smm.CFG = ancien_cfg
-    print("[OK] auth invité : commande relayée, fenêtre locale simulée, succès et liste des auths (multi-comptes inclus)")
-
-    avant_arret = len(smm.CLIENT.sent)
+    print("[OK] authentification locale et affichage de plusieurs profils")
     await smm.control("disconnect", smm.CONTROLLER_ID)
-    arret = [t for _, t in smm.CLIENT.sent[avant_arret:]]
-    assert arret and arret[-1].startswith(smm.SMM_REPORT_PREFIX), arret
-    assert "Compagnon arrêté" in arret[-1], arret
-    assert smm.CLIENT.disconnected
-    print("[OK] arrêt du compagnon : confirmation relayée par DemondraBot")
+    assert smm.CLIENT.disconnected and not smm.ACCESS.active
+    assert all(peer != smm.CONTROLLER_ID for peer, _ in smm.CLIENT.sent)
+    print("[OK] arrêt du compagnon et fermeture de l’accès")
     print("SIMULATION SMM OK — aucune connexion Telegram réelle.")
 
 
@@ -278,6 +270,7 @@ def main():
                        cwd=folder, check=True, timeout=10)
         print("[OK] dossier renommé : lancement, arguments et import du test Chromium")
 
+        smm.BASE = Path(td)
         smm.DB_PATH = Path(td) / "smm_sim.db"
         smm.db_init_seen()
         asyncio.run(simulate())

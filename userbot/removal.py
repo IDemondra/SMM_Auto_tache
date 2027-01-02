@@ -57,14 +57,8 @@ def _labels(prof: dict) -> set[str]:
             for field in ("account", "label", "distributor_label", "username")} - {""}
 
 
-def _purge_history(db, key: str, names: set[str], admin_db: Path | None) -> list[tuple]:
-    if admin_db and admin_db.exists():
-        db.execute("ATTACH DATABASE ? AS server", (str(_checked(admin_db)),))
+def _purge_history(db, key: str, names: set[str]) -> list[tuple]:
     db.execute("BEGIN IMMEDIATE")
-    if admin_db and admin_db.exists():
-        if db.execute("SELECT 1 FROM server.tasks WHERE account=? AND status IN ('queued','running')", (key,)).fetchone():
-            raise RemovalError("Une tâche de ce profil est en attente. Réessaie après sa fin.")
-        db.execute("DELETE FROM server.tasks WHERE account=?", (key,))
     tables = {row[0] for row in db.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}
     pending = []
     if "instagram_restrictions" in tables:
@@ -126,7 +120,7 @@ def _erase(paths: list[Path]) -> bool:
     return complete
 
 
-async def remove_instagram_profile(key: str, *, cfg: dict, base: Path, admin_db: Path | None = None) -> bool:
+async def remove_instagram_profile(key: str, *, cfg: dict, base: Path) -> bool:
     if (runtime.RUN_ACTIVE or runtime.RUN_BROWSER is not None or runtime.TASK_LOCK.locked()
             or any(task and not task.done() for task in (runtime.AUTOMATION_TASK, getattr(runtime, "AUTH_TASK", None)))):
         raise RemovalError("Termine la connexion ou arrête les tâches avant de retirer un compte.")
@@ -151,7 +145,7 @@ async def remove_instagram_profile(key: str, *, cfg: dict, base: Path, admin_db:
     # Un renommage local reste réversible si la sauvegarde échoue.
     staged = []
     with closing(sqlite3.connect(history if history.exists() else ":memory:", timeout=0.5)) as db, ExitStack() as rollback:
-        pending = _purge_history(db, key, names, admin_db)
+        pending = _purge_history(db, key, names)
         paths.extend(_profile_shots(base, prof, pending))
         for path in paths:
             target = path.with_name(".retrait-" + secrets.token_hex(16))
@@ -172,9 +166,9 @@ async def remove_instagram_profile(key: str, *, cfg: dict, base: Path, admin_db:
     return await asyncio.to_thread(_erase, staged)
 
 
-async def removal_notice(key: str, label: str, *, cfg: dict, base: Path, admin_db: Path | None = None) -> str:
+async def removal_notice(key: str, label: str, *, cfg: dict, base: Path) -> str:
     try:
-        complete = await remove_instagram_profile(key, cfg=cfg, base=base, admin_db=admin_db)
+        complete = await remove_instagram_profile(key, cfg=cfg, base=base)
     except RemovalError as error:
         return f"⚠️ {error}"
     except (OSError, ValueError, sqlite3.Error, RuntimeError) as error:
