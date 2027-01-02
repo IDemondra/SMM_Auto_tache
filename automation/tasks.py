@@ -205,7 +205,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     if verify_only:
                         task["verified"] = True
                 elif story:
-                    await _view_story(page, story, check_access)
+                    await _view_story(page, story, check_access, viewer=viewer)
                 elif not visit_only:
                     for txt in cfg.get("generic_click_texts", []):
                         if instagram:
