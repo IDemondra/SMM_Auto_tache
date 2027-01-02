@@ -17,7 +17,7 @@ SMM_TASKS_LABEL = "Mode Tout · likes, follows, commentaires et stories"
 TASK_COUNT_HINT = "1 à 10 000 tâches · 0 = sans limite"
 TASK_SUCCESS_MESSAGES = {
     "like": "❤️ Like effectué avec succès",
-    "like_visit": "👁 Visite sans clic · Completed envoyé",
+    "like_visit": "👁 Visite · Completed envoyé",
     "follow": "➕ Follow effectué avec succès",
     "comment": "💬 Commentaire publié avec succès",
     "story": "👁 Story visionnée avec succès",
