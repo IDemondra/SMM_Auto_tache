@@ -4,4 +4,7 @@ from .userbot import main
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("\n👋 Compagnon déconnecté proprement. Session Telegram conservée.", flush=True)
