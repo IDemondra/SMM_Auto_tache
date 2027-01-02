@@ -32,6 +32,9 @@ _INSTAGRAM_UNAVAILABLE = re.compile(
     r"(?:isn['’]t available|is unavailable|is no longer available)"
     r"|(?:Désolé,? )?(?:Cette (?:page|publication)|Ce (?:contenu|profil|reel)) "
     r"(?:n['’]est (?:malheureusement )?(?:pas|plus) disponible|est indisponible))[.!]?", re.I)
+_STORY_UNAVAILABLE = re.compile(
+    r"^(?:(?:This )?story (?:isn['’]t available|is (?:no longer available|unavailable)|has expired)"
+    r"|(?:Cette )?story (?:n['’]est (?:pas|plus) disponible|est indisponible|a expiré))[.!]?$", re.I)
 
 
 def _instagram_target(url: str, action: str) -> str | None:
@@ -42,6 +45,31 @@ def _instagram_target(url: str, action: str) -> str | None:
         if re.fullmatch(r"[A-Za-z0-9_.]{1,30}", username):
             return username.lower()
     return None
+
+
+async def _unavailable_reason(page, action: str, target: str | None, story: str | None,
+                              *, status: int = 0, check_text: bool = True) -> str:
+    if not (target or story):
+        return ""
+    label = "Story" if story else "Profil" if action == "follow" else "Publication"
+    if status in (404, 410):
+        return f"{label} Instagram indisponible (HTTP {status})."
+    if not _matches_domain(web_host(page.url, secure=True), "instagram.com"):
+        return "Instagram a redirigé vers un autre site."
+    if check_text:
+        if await page.get_by_role("heading", name=_INSTAGRAM_UNAVAILABLE).first.is_visible():
+            return "Instagram indique que cette page est indisponible."
+        if story and await page.get_by_text(_STORY_UNAVAILABLE).first.is_visible():
+            return "Cette Story est indisponible ou a expiré."
+    if story:
+        if _instagram_story_username(page.url) != story:
+            return "Instagram a redirigé vers une autre page avant l’ouverture de la Story."
+    else:
+        # Le volet mobile /comments/ appartient toujours à la publication d’origine.
+        current = comments.post_id(page.url, allow_comments=True) if action == "comment" else _instagram_target(page.url, action)
+        if current != target:
+            return "Instagram a redirigé vers une autre page."
+    return ""
 
 
 _FOLLOW_LABELS = ["Follow", "Suivre", *_FOLLOWED, *_REQUESTED]
@@ -78,7 +106,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
         raise RuntimeError("Le compte Instagram demandé ne correspond pas à un profil de la série.")
     action = str(task.get("instruction") or "").strip().lower()
     # Un scénario personnalisé peut avoir déjà effectué une autre action.
-    can_skip = series and not (task.get("scenario") or {}).get("steps")
+    can_skip = not visit_only and (series or action in ("like", "comment", "story")) and not (task.get("scenario") or {}).get("steps")
     target = _instagram_target(task["url"], action) if can_skip else None
     story = None
     if not visit_only and not task.get("instruction_steps") and not (task.get("scenario") or {}).get("steps"):
@@ -97,6 +125,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
         async with browser.page_for(prof, cfg, base, proxy, route_handler, keep=keep) as page:
             completed = False
             capture_allowed = not instagram
+            navigated = False
             try:
                 login = {} if visit_only or verify_follow or recovering or comment_text is not None else cfg.get("login", {})
                 host = web_host(task["url"], secure=True)
@@ -111,11 +140,16 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 if story:
                     task["action_started"] = True
                 response = await page.goto(task["url"], wait_until="domcontentloaded", timeout=60000)
+                navigated = True
                 status = response.status if response else 0
-                missing = status in (404, 410) and target is not None
-                if instagram:
+                if instagram and _matches_domain(web_host(page.url, secure=True), "instagram.com"):
                     await check_instagram_page(page)
-                if status >= 400 and not missing:
+                reason = await _unavailable_reason(page, action, target, story, status=status, check_text=False)
+                if reason:
+                    task["target_unavailable"] = True
+                    task["skip_reason"] = reason
+                    return
+                if status >= 400:
                     raise RuntimeError(f"Page inaccessible (HTTP {status}).")
                 check_access = task.get("check_access")
                 wait_s = task.get("wait_seconds")
@@ -127,15 +161,20 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                 if prof:
                     if login_profile_for(page.url, cfg, account=account) is not prof:
                         raise RuntimeError("Redirection vers un domaine inattendu.")
-                    if (not missing and not verify_follow and not recovering and comment_text is None
+                    if (not verify_follow and not recovering and comment_text is None
                             and (not keep or prof.get("username_selector"))):
                         require = bool(task.get("auth_requested") or task.get("instruction_steps"))
                         task["auth_done"] = await runtime._do_auth(page, prof, task["url"], require=require)
+                        if login_profile_for(page.url, cfg, account=account) is not prof:
+                            if story or action in ("like", "comment"):
+                                task["target_unavailable"] = True
+                                label = "Story" if story else "publication"
+                                task["skip_reason"] = f"Instagram a redirigé vers un autre site : {label} indisponible."
+                                return
+                            raise RuntimeError("Redirection vers un domaine inattendu après connexion.")
                         if instagram:
                             await check_instagram_page(page)
-                        if login_profile_for(page.url, cfg, account=account) is not prof:
-                            raise RuntimeError("Redirection vers un domaine inattendu après connexion.")
-                    if action_at is not None and not missing:
+                    if action_at is not None:
                         await _wait_for_action(action_at, check_access)
                     task["session_cookies"] = await runtime._session_cookie_names(page, prof)
                 needs_session = keep or verify_follow or recovering or task.get("auth_requested") or comment_text is not None
@@ -148,35 +187,15 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     if not viewer or (prof.get("distributor_label") and
                                       (not expected or viewer.casefold() != expected.casefold())):
                         raise RuntimeError("Impossible de confirmer le profil après l’interruption.")
-                elif keep or verify_follow or (series and comment_text is not None):
+                elif keep or verify_follow or (series and (story or comment_text is not None)):
                     viewer = await browser.check_user(prof)
-                if target:
-                    # Instagram peut servir une page indisponible (404/410 ou erreur 200)
-                    # sous une autre URL : l’indisponibilité prime sur la redirection.
-                    if missing:
-                        task["skip_reason"] = f"Page Instagram indisponible (HTTP {status})."
-                        return
-                    if await page.get_by_role("heading", name=_INSTAGRAM_UNAVAILABLE).first.is_visible():
-                        task["skip_reason"] = "Instagram indique que cette page est indisponible."
-                        return
-                    if _instagram_target(page.url, action) != target:
-                        # Hors permalink, l'accueil, le profil de l'auteur ou le texte d'erreur prouvent l'indisponibilité.
-                        if urlparse(page.url).path in ("", "/"):
-                            task["skip_reason"] = "Instagram a renvoyé vers l'accueil : contenu indisponible."
-                            return
-                        # Un permalink Like/Commentaire renvoyé vers le profil de l'auteur = post inaccessible au compte connecté.
-                        path = urlparse(page.url).path.strip("/")
-                        if (action in ("like", "comment") and "/" not in path
-                                and re.fullmatch(r"[A-Za-z0-9_.]{1,30}", path)
-                                and path.casefold() not in ("explore", "direct", "notifications", "settings")):
-                            task["skip_reason"] = "Instagram a renvoyé le post vers le profil de l’auteur : contenu inaccessible."
-                            return
-                        if await page.get_by_text(_INSTAGRAM_UNAVAILABLE).first.is_visible():
-                            task["skip_reason"] = "Instagram indique que cette page est indisponible."
-                            return
-                        raise RuntimeError("Redirection Instagram : vérifie la connexion et le lien de la tâche.")
                 if instagram:
                     await check_instagram_page(page)
+                reason = await _unavailable_reason(page, action, target, story)
+                if reason:
+                    task["target_unavailable"] = True
+                    task["skip_reason"] = reason
+                    return
                 if check_access:
                     check_access()
                 if not visit_only and not verify_only:
@@ -233,13 +252,27 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     await check_instagram_page(page)
                     if keep or recovering:
                         await browser.check_user(prof)
+                if target and action != "follow":
+                    reason = await _unavailable_reason(page, action, target, story)
+                    if reason:
+                        task["target_unavailable"] = True
+                        task["skip_reason"] = reason
+                        return
                 completed = True
+                if instagram and (story or task.get("comment_confirmed") or (action == "like" and target)):
+                    task["action_confirmed"] = True
             except InstagramSessionChallenge:
                 raise
             except Exception as error:
                 if instagram:
                     # Une boîte de vérification peut masquer le bouton ou interrompre le clic.
                     await check_instagram_page(page)
+                    if navigated and (story or comment_text is not None):
+                        reason = await _unavailable_reason(page, action, target, story)
+                        if reason:
+                            task["target_unavailable"] = True
+                            task["skip_reason"] = reason
+                            return
                     capture_allowed = True
                 if not can_skip or not isinstance(error, (MissingActionButton, UnconfirmedClick,
                                                          comments.CommentUnavailable, comments.CommentUnconfirmed)):

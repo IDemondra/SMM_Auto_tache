@@ -234,41 +234,36 @@ def _instagram_story_username(url: str) -> str | None:
 async def _view_story(page, username: str, check_access=None, *, viewer: str = "") -> None:
     """Attendre le premier média du profil, puis le laisser affiché cinq secondes."""
     deadline = time.monotonic() + 5
-    next_confirmation_check = 0.0
     media = page.locator("video:visible, img:visible")
-    body = page.locator("body")
     confirm_text = re.compile(r"^(?:View as|Voir en tant que)\s+@?([A-Za-z0-9_.]{1,30})\s*\??$", re.I)
-    confirm_button = re.compile(r"^(?:View story|Voir la story)$", re.I)
+    prompt = page.get_by_text(confirm_text)
+    button = page.get_by_role("button", name=re.compile(r"^(?:View story|Voir la story)$", re.I))
     confirmed = False
     while time.monotonic() < deadline:
         if check_access:
             check_access()
         if _instagram_story_username(page.url) != username:
             break
-        # Écarter les avatars et les médias qui ne sont pas encore chargés.
-        if await media.evaluate_all("""items => items.some(el =>
+        # Un grand avatar peut être visible derrière la demande de confirmation.
+        if await prompt.first.is_visible():
+            if not confirmed and await button.first.is_visible():
+                if await prompt.count() != 1 or await button.count() != 1:
+                    raise UnconfirmedClick("Confirmation de la Story ambiguë.")
+                match = confirm_text.fullmatch((await prompt.inner_text(timeout=1500)).strip())
+                if not match or not viewer or match[1].casefold() != viewer.casefold():
+                    raise runtime.InstagramSessionChallenge(
+                        "La confirmation Instagram ne correspond pas au profil connecté. Vérifie le compte.")
+                if check_access:
+                    check_access()
+                if _instagram_story_username(page.url) != username:
+                    break
+                await button.click(timeout=5000)
+                confirmed = True
+                deadline = time.monotonic() + 5
+        elif not await button.first.is_visible() and await media.evaluate_all("""items => items.some(el =>
             el.clientWidth >= 120 && el.clientHeight >= 120 &&
             (el.tagName === 'VIDEO' ? el.readyState >= 2 : el.naturalWidth > 0))"""):
             await _wait_for_action(time.monotonic() + 5, check_access)
             return
-        if not confirmed and time.monotonic() >= next_confirmation_check:
-            next_confirmation_check = time.monotonic() + 1
-            lines = (await body.inner_text()).splitlines()
-            viewers = [match.group(1) for line in lines if (match := confirm_text.fullmatch(line.strip()))]
-            if viewers:
-                if len(viewers) != 1 or not viewer or viewers[0].casefold() != viewer.casefold():
-                    raise runtime.InstagramSessionChallenge(
-                        "La confirmation Instagram ne correspond pas au profil connecté. Vérifie le compte.")
-                button = page.get_by_role("button", name=confirm_button)
-                if await button.count() != 1 or not await button.is_visible():
-                    raise UnconfirmedClick("Bouton de confirmation de la Story absent ou ambigu.")
-                if check_access:
-                    check_access()
-                try:
-                    await button.click(timeout=5000)
-                except Exception as error:
-                    raise UnconfirmedClick("Confirmation de la Story impossible.") from error
-                confirmed = True
-                deadline = time.monotonic() + 5
         await asyncio.sleep(0.25)
     raise UnconfirmedClick("Story non ouverte sur le profil demandé.")

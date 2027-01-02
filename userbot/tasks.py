@@ -8,7 +8,7 @@ from .. import userbot as runtime
 from ..messages import SMM_TASK_TYPES
 from .accounts import pause_instagram
 from .diagnostics import error_kind, profile_name
-from .guards import account_blocked, check_task_allowed
+from .guards import account_blocked, check_task_allowed, notify_owner
 from .delivery import _button_index, _report_task_completed, _require_access, _send_task_action
 from .proofs import _send_proof
 from .storage import _mark_validated
@@ -29,11 +29,21 @@ async def execute_task(task: dict) -> None:
         try:
             await automation.execute_task(task, cfg=runtime.CFG, base=runtime.BASE, screenshots=runtime.BASE / "screenshots",
                                           comment_db=runtime.DB_PATH, browser=browser)
+            if (task["instruction"] == "comment" and task.get("failure_kind") == "uncertain"
+                    and task.get("action_started") and not task.get("verify_only")
+                    and not task.get("target_unavailable") and browser and attempt < 2 and _comment_allowed()):
+                # La publication a pu aboutir malgré le délai. Relire une seule fois, sans renvoyer le texte.
+                task["verify_only"] = True
+                task["visit_warning"] = "Le commentaire a été confirmé à la deuxième lecture, sans nouvel envoi."
+                task.pop("skip_reason", None)
+                task.pop("failure_kind", None)
+                continue
             return
         except automation.InstagramSessionChallenge:
             raise
         except Exception as error:
-            if (attempt == 2 or not browser or not runtime.RUN_ACTIVE or runtime.DRY_RUN
+            if (task.get("action_confirmed") or task.get("target_unavailable")
+                    or attempt == 2 or not browser or not runtime.RUN_ACTIVE or runtime.DRY_RUN
                     or not _browser_lost(error, browser) or (task.get("scenario") or {}).get("steps")):
                 raise
             # Un crash pendant un clic peut survenir après sa prise en compte.
@@ -76,16 +86,6 @@ def _comment_allowed() -> bool:
             and not account_blocked(runtime.SELECTED_ACCOUNT))
 
 
-async def _comment_report(text: str, photo: str | None = None) -> None:
-    if runtime.CONTROLLER_ID and runtime.CLIENT is not None and not (runtime.CFG.get("_report_token") and runtime.CFG.get("_report_chat_id")):
-        try:
-            await runtime._send_controller_notice(runtime.CLIENT, runtime.CONTROLLER_ID, text)
-            return
-        except Exception as error:
-            runtime.log.warning("Rapport de commentaire non envoyé (%s)", type(error).__name__)
-    await runtime.report_owner(text, photo=photo)
-
-
 async def execute_and_validate(msg, url: str, action: str, *, single: bool, account=None,
                                comment_text: str | None = None, verify_follow: bool = False,
                                task_id: int | None = None, verify_only: bool = False) -> runtime.TaskResult:
@@ -98,10 +98,15 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
     if action not in SMM_TASK_TYPES:
         return "skip"  # aucune tâche « visite » : seuls Like, Follow, Commentaire et Story existent
     follow = action == "follow"
-    notify = _comment_report if action == "comment" else runtime.report_owner
     task = automation.make_task(url, action, cfg=runtime.CFG, account=account)
     username = profile_name(account)
     diagnostics = runtime.RUN_DIAGNOSTICS if runtime.RUN_ACTIVE and username else None
+
+    async def notify(text: str, photo: str | None = None) -> None:
+        if not follow and not (runtime.CFG.get("_report_token") and runtime.CFG.get("_report_chat_id")):
+            await notify_owner(text)
+        else:
+            await runtime.report_owner(text, photo=photo)
 
     async def diagnose(kind: str | None) -> bool:
         if not diagnostics or not kind or runtime.STOP_REQUESTED:
@@ -109,30 +114,18 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         await diagnostics.report(username, action, kind, automation.action_label(task))
         return True
 
-    try:
-        if action == "comment":
-            if not single or not comment_text or not _comment_allowed():
-                return "failed"
-            task.update(comment_text=comment_text, comment_allowed=_comment_allowed)
-        task["verify_follow"] = verify_follow
-        if verify_follow and runtime.RUN_PROGRESS:
-            task["check_identity"] = True
-        if verify_only:
-            task["verify_only"] = True
-        timeout = automation.task_timeout(runtime.CFG)
-        await asyncio.wait_for(runtime.execute_task(task), timeout=timeout)
-        _require_access()
-        if (runtime.GUARD.paused or account_blocked(account)
-                or (runtime.GUARD.resume_after and msg.id <= runtime.GUARD.resume_after)):
+    if action == "comment":
+        if not single or not comment_text or not _comment_allowed():
             return "failed"
-        if task.get("skip_reason"):
-            runtime.log.info("Action %s indisponible : %s", action, task["skip_reason"])
-            await diagnose(task.get("failure_kind"))
-            return "skip"
-        if task.get("verify_only") and not task.get("verified"):
-            return "skip"
-        if action == "comment" and not task.get("comment_confirmed"):
-            raise comments.CommentUnconfirmed("Commentaire non confirmé. Vérifie la publication avant de continuer.")
+        task.update(comment_text=comment_text, comment_allowed=_comment_allowed)
+    task["verify_follow"] = verify_follow
+    if verify_follow and runtime.RUN_PROGRESS:
+        task["check_identity"] = True
+    if verify_only:
+        task["verify_only"] = True
+    timeout = automation.task_timeout(runtime.CFG)
+    try:
+        await asyncio.wait_for(runtime.execute_task(task), timeout=timeout)
     except automation.InstagramSessionChallenge as error:
         profile = automation.login_profile_for(url, runtime.CFG, account=account)
         if profile is not None:
@@ -141,17 +134,35 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
             await runtime.report_owner("🔐 Vérification Instagram requise. Aucun profil identifié.")
         return "failed"
     except Exception as error:
-        runtime.log.warning("Tâche en échec (%s)", type(error).__name__)
-        if await diagnose(error_kind(error)):
-            return "failed"
-        if diagnostics:
-            diagnostics.success(username, action)
-        reason = automation.failure_reason(error)
-        title = "Tâche ignorée" if runtime.RUN_ACTIVE else "Échec"
-        message = f"⚠️ {title} · {automation.action_label(task)}\n{url}\n{reason}"
-        await notify(message, photo=task.get("screenshot"))
+        runtime.log.warning("Visite interrompue (%s)", type(error).__name__)
+        if task.get("action_confirmed"):
+            task["visit_warning"] = "Le navigateur a été interrompu après confirmation de l’action."
+        elif not task.get("skip_reason"):
+            task["skip_reason"] = automation.failure_reason(error)
+            task["failure_kind"] = error_kind(error)
+
+    _require_access()
+    if (runtime.STOP_REQUESTED or runtime.GUARD.paused or account_blocked(account)
+            or (runtime.GUARD.resume_after and msg.id <= runtime.GUARD.resume_after)):
         return "failed"
     shot = task.get("screenshot")
+    reason = task.get("skip_reason")
+    kind = task.get("failure_kind")
+    if not reason:
+        if task.get("verify_only") and not task.get("verified"):
+            reason, kind = "Résultat non confirmé après l’interruption.", "uncertain"
+        elif action == "comment" and not task.get("comment_confirmed"):
+            reason, kind = "Commentaire non confirmé sur la publication.", "uncertain"
+    if reason:
+        if not await diagnose(kind):
+            await notify(f"⚠️ Tâche ignorée · {automation.action_label(task)}\n{url}\n{reason}", photo=shot)
+        return "skip"
+    if task.get("visit_warning"):
+        await notify(f"⚠️ {automation.action_label(task)}\n{url}\n{task['visit_warning']}")
+        _require_access()
+        if (runtime.STOP_REQUESTED or runtime.GUARD.paused or account_blocked(account)
+                or (runtime.GUARD.resume_after and msg.id <= runtime.GUARD.resume_after)):
+            return "failed"
     if task.get("requested"):
         await runtime.report_owner(f"⏳ Demande envoyée, en attente d’accord.\n{url}\n"
                            "Aucune validation transmise au distributeur.", photo=shot)

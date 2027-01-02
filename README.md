@@ -192,7 +192,7 @@ Après une coupure réseau, la série reprend automatiquement une fois l’accè
 
 Le compagnon conserve une seule série dans `data/smm_tasks.db` pendant 24 h après la dernière mise à jour. Il retrouve les compteurs, les profils déjà essayés et le quota restant du dernier profil s’il est toujours disponible. La sauvegarde réutilise les références des tâches déjà présentes en local. Elle ne copie ni texte, ni lien, ni capture, ni diagnostic. **Stop**, une déconnexion volontaire, l’abandon ou l’objectif atteint la suppriment. Commencer une nouvelle série la remplace.
 
-Si Chromium se ferme pendant une tâche, SMM tente de le rouvrir au maximum deux fois et vérifie la session. Après un clic possible, il vérifie le Like, l’abonnement ou le commentaire du profil sans répéter l’action. S’il ne peut pas confirmer le résultat, il passe la tâche. Une Story interrompue reste ignorée. Une validation Telegram dont l’envoi est incertain ne sera pas renvoyée automatiquement.
+Si Chromium se ferme pendant une tâche, SMM tente de le rouvrir au maximum deux fois et vérifie la session. Après un clic possible, il vérifie le Like, l’abonnement ou le commentaire du profil sans répéter l’action. Il ne rejoue pas une Story interrompue. Une validation Telegram dont l’envoi est incertain ne sera pas renvoyée automatiquement.
 
 ### Profils et rotation
 
@@ -224,7 +224,7 @@ Si le plafond est atteint et que SMM Kingdom propose une autre tâche, le compag
 
 Le délai avant l’action inclut le chargement de la page. Le compagnon tire au hasard une durée de **2 à 4 s** pour un Like, **3 à 5 s** pour un Follow et **5 à 10 s** pour un commentaire. Il n’ajoute aucune pause entre deux tâches ou deux comptes par défaut.
 
-Pour une Story, si Instagram affiche « View story », le compagnon vérifie que « View as » correspond au profil connecté avant de confirmer l’ouverture. Ensuite, il attend **5 secondes après l’affichage du premier média**, puis envoie **Completed** sans parcourir les stories suivantes. Si le profil ne correspond pas ou qu’aucun média n’apparaît dans les 5 secondes, il envoie **Skip**.
+Pour une Story, le compagnon vérifie le compte affiché dans « View as » ou « Voir en tant que » avant de toucher « View story » ou « Voir la story ». Si le compte ne correspond pas, il met le profil en pause et te prévient. Le décompte de **5 secondes** commence après la fermeture de cette demande, dès que le premier média apparaît. Si aucun média ne s’affiche dans le délai, le compagnon signale l’échec et passe la tâche.
 
 Une fois le tour terminé, le compagnon attend entre **20 et 60 secondes** avant de mélanger à nouveau les comptes. Avec un seul compte, il attend aussi entre deux passages et reprend directement ce compte. **Stop** interrompt la pause. La progression est conservée et la recherche se termine dès que l’objectif est atteint.
 
@@ -241,9 +241,9 @@ Ouvre **🤖 Automatisation SMM → Commencer l’automatisation**. Indique un n
 
 Le compagnon regroupe les réussites dans le bilan final. Il affiche le total de la série, puis le détail par pseudo sur l’ensemble des tours. Les stories apparaissent si le compte en a validé. Les alertes et demandes d’intervention restent actives.
 
-Si une tâche échoue, le compagnon clique sur **Skip** quand il peut identifier un seul bouton. Si le bouton manque, si le clic échoue ou si SMM Kingdom ne répond plus, le compagnon passe aux autres tâches ou revient au menu. Il respecte les délais imposés par Telegram. Une tâche ignorée ne compte pas dans l’objectif.
+Pour **Like**, **Story** et **Commentaire**, si le navigateur se ferme après confirmation de l’action, le compagnon signale l’incident et envoie **Completed**. Si le contenu a disparu, si Instagram redirige vers une autre publication ou si l’action reste incertaine, il signale le problème et choisit **Skip**. Une tâche ignorée ne compte pas dans l’objectif.
 
-Le compagnon ignore notamment les liens ambigus, les pages indisponibles, les boutons introuvables et les actions sans confirmation. Pour une **Story**, il avance jusqu’à la fermeture du lecteur avant de valider. Si Instagram redemande une connexion, vérifie le compte dans **🔐 Authentification** avant de réessayer.
+Si Instagram demande une reconnexion ou une vérification, le compagnon suspend le profil concerné. Vérifie le compte dans **🔐 Authentification** avant de réessayer.
 
 Si SMM Kingdom attribue à nouveau une tâche, le compagnon vérifie l’état affiché par Instagram pour le compte sélectionné. Un **Like** déjà présent est validé sans recliquer sur le cœur. Pour **Follow the profile**, si Instagram affiche déjà **Abonné(e)** ou **Following**, le compagnon prend une nouvelle capture du profil sans modifier l’abonnement. Une demande d’abonnement en attente ne suffit pas.
 
@@ -257,6 +257,6 @@ Si une image masque la dernière tâche, le compagnon consulte les messages pré
 
 Une tâche entre dans le bilan quand sa validation a été envoyée. Le compagnon attend la prochaine tâche du distributeur. Le reçu de crédit ne déclenche aucune tâche.
 
-Pour les commentaires, le compagnon reprend le texte fourni par SMM Kingdom. En vue mobile, il ouvre au besoin le volet des commentaires de la publication. Il vérifie que le commentaire est visible après rechargement, en rouvrant le volet si nécessaire, et garde une trace de la tentative par publication et profil. Il ne prend pas de capture de commentaire. Si le texte est ambigu ou que la publication reste incertaine après le clic, le compagnon passe à la tâche suivante.
+Pour les commentaires, le compagnon reprend le texte fourni par SMM Kingdom. Sur mobile, il ouvre au besoin le volet des commentaires de la même publication. Si la vérification après le clic échoue, il peut rouvrir la publication une fois pour vérifier le texte et son auteur, sans republier. Si le commentaire du profil est retrouvé, il te prévient et envoie **Completed**. Le compagnon garde une trace de la tentative par publication et profil, sans capture de commentaire.
 
 Le compagnon démarre en mode réel. Pour repasser en lecture seule (détection et rapports, aucune exécution), pose `SMM_DRY_RUN=true` dans `data/.env` (ou `smm/data/.env` depuis son dossier parent) avant de le lancer. Garde privés les fichiers de `data/` et les profils navigateur dans `sessions/`.

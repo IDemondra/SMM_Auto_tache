@@ -66,7 +66,12 @@ class RunDiagnostics:
         paused = self.failure(profile, action, kind)
         if not paused and self._errors[profile, action][1] != 1:
             return
-        message = f"⚠️ {label} · @{profile}\n{_ADVICE[kind]}"
+        advice = _ADVICE[kind]
+        if kind == "uncertain" and action == "story":
+            advice = "La Story ne s’est pas ouverte sur le profil demandé. Tâche ignorée."
+        elif kind == "uncertain" and action == "comment":
+            advice = "Commentaire non confirmé pour ce profil. Aucun nouvel envoi."
+        message = f"⚠️ {label} · @{profile}\n{advice}"
         if paused:
             message += f"\n⏸ {_LIMIT} échecs consécutifs. Cette action est en pause {_PAUSE_MINUTES} min sur ce profil."
         await notify_owner(message)
