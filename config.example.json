@@ -1,5 +1,11 @@
 {
   "mobile": null,
+  "data_saver": true,
+  "low_resolution_images": true,
+  "reduce_video_preload": true,
+  "preserve_browser_cache": true,
+  "stop_idle_downloads": true,
+  "network_usage_stats": true,
   "instagram_tasks_per_account": 0,
   "logins": [
    ]

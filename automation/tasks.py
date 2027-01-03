@@ -6,6 +6,7 @@ import os
 import random
 import re
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -22,6 +23,7 @@ from .actions import (
 from .chromium import _mobile_mode
 from .links import _FOLLOWED, _REQUESTED, URL_RE, _matches_domain, classify, parse_instruction, web_host
 from .login import _submit_login
+from .network import task_network
 from .profiles import (
     InstagramSessionChallenge, check_instagram_page, login_profile_for, profile_key, screenshot_prefix,
     verified_profile_label,
@@ -125,7 +127,10 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
     keep = bool(series and prof.get("user_data_dir"))
     browser = browser or runtime.TaskBrowser({})
     try:
-        async with browser.page_for(prof, cfg, base, proxy, route_handler, keep=keep) as page:
+        async with (
+            browser.page_for(prof, cfg, base, proxy, route_handler, keep=keep) as page,
+            task_network(page, cfg, task, keep=keep) if instagram else nullcontext(),
+        ):
             completed = False
             capture_allowed = not instagram
             navigated = False

@@ -35,7 +35,7 @@ async def manual_login(domain_arg: str, *, cfg: dict, base: Path) -> None:
         domaines = ", ".join(p.get("domain", "?") for p in cfg.get("logins", [])) or "(aucun profil)"
         raise SystemExit(f"Aucun profil pour '{domain_arg}'. Profils configurés : {domaines}")
     data_dir = prof.get("user_data_dir") or f"sessions/{prof['domain'].split('.')[0]}"
-    async with _manual_page(cfg, profile_path(base, data_dir)) as page:
+    async with _manual_page(cfg, profile_path(base, data_dir), prof) as page:
         if not prof.get("user_data_dir") and prof.get("cookies_file"):
             await runtime._load_cookies(page, prof, base)
         await page.goto(prof.get("url") or f"https://{prof['domain']}",

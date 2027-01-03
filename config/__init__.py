@@ -6,6 +6,11 @@ import os
 import sys
 from pathlib import Path
 
+_DATA_OPTIONS = (
+    "data_saver", "low_resolution_images", "reduce_video_preload",
+    "preserve_browser_cache", "stop_idle_downloads", "network_usage_stats",
+)
+
 
 def configure_console() -> None:
     # Sous Windows, une sortie redirigée peut utiliser cp1252 et échouer au premier emoji.
@@ -33,6 +38,7 @@ def load_config(base: Path, *, fallback: Path | None = None) -> dict:
         "visit_wait_seconds": 2,
         "task_timeout_seconds": 180,
         "mobile": None,  # None = auto (Termux détecté), true/false force la vue
+        **dict.fromkeys(_DATA_OPTIONS, True),
         "screenshot_on_success": True,
         "inter_task_delay_max_seconds": 0,
         "instagram_tasks_per_account": 0,
@@ -56,4 +62,7 @@ def load_config(base: Path, *, fallback: Path | None = None) -> dict:
     limit = cfg["instagram_tasks_per_account"]
     if type(limit) is not int or limit < 0:
         raise ValueError("instagram_tasks_per_account doit être un entier positif ou nul.")
+    for option in _DATA_OPTIONS:
+        if not isinstance(cfg[option], bool):
+            raise ValueError(f"{option} doit valoir true ou false.")
     return cfg

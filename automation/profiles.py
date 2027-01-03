@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import re
 import sqlite3
 from contextlib import closing
@@ -12,7 +13,7 @@ from urllib.parse import urlparse
 
 from .. import automation as runtime
 from ..config.paths import profile_path
-from .chromium import _context_kw, _launch_kw
+from .chromium import MOBILE_DEVICES, _apply_mobile_profile, _context_kw, _launch_kw, _mobile_mode
 from .links import _matches_domain, web_host
 
 _SESSION_COOKIES = ("sessionid",)
@@ -347,6 +348,8 @@ async def instagram_username(prof: dict, *, cfg: dict, base: Path, strict: bool 
             ctx = await pw.chromium.launch_persistent_context(
                 str(profile_path(base, data_dir)) if data_dir else "", **launch_kw, **_context_kw(cfg))
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+            if _mobile_mode(cfg):
+                await _apply_mobile_profile(page, prof)
             failure = "Impossible de charger la session Instagram."
             await runtime._load_cookies(page, prof, base)
             failure = "Impossible de charger la page du profil Instagram."
@@ -429,10 +432,15 @@ def ensure_instagram_profile(label: str | None = None, *, cfg: dict, base: Path,
     while folder in existing_dirs:
         folder = f"{base_folder}-{suffix}"
         suffix += 1
-    prof = {k: v for k, v in template.items() if k not in ("label", "username", "distributor_label", "session_verified")}
+    prof = {k: v for k, v in template.items()
+            if k not in ("label", "username", "distributor_label", "session_verified", "mobile_device")}
     prof["account"] = wanted
     prof["user_data_dir"] = folder
     prof["cookies_file"] = f"{folder}_cookies.json"
+    if not profile_session_cookie_names(prof, base):
+        used = {p.get("mobile_device") for p in profs}
+        available = [model for model in MOBILE_DEVICES if model not in used]
+        prof["mobile_device"] = random.choice(available or MOBILE_DEVICES)
     env_base = re.sub(r"[^A-Z0-9]+", "_", wanted.upper()).strip("_") or "COMPTE"
     prof["env_user"] = f"IG_{env_base}_USERNAME"
     prof["env_pass"] = f"IG_{env_base}_PASSWORD"

@@ -194,6 +194,20 @@ Le compagnon conserve une seule série dans `data/smm_tasks.db` pendant 24 h apr
 
 Si Chromium se ferme pendant une tâche, SMM tente de le rouvrir au maximum deux fois et vérifie la session. Après un clic possible, il vérifie le Like, l’abonnement ou le commentaire du profil sans répéter l’action. Il ne rejoue pas une Story interrompue. Une validation Telegram dont l’envoi est incertain ne sera pas renvoyée automatiquement.
 
+### Économie de données
+
+Le mode économie est actif par défaut, y compris avec les anciens fichiers de configuration. Pour le couper, règle `"data_saver": false` dans `data/config.json`, puis redémarre le compagnon. Les autres réglages sont facultatifs et valent `true` par défaut.
+
+| Réglage | Effet |
+| --- | --- |
+| `low_resolution_images` | En vue mobile sans fenêtre, demande une densité de 1 au lieu de 2. Les sites qui proposent plusieurs tailles peuvent envoyer des images plus légères. |
+| `reduce_video_preload` | Pendant les Like, Follow et commentaires, bloque les fichiers vidéo et les flux dont le chemin se termine par `.mp4`, `.webm`, `.m4s`, `.m3u8` ou `.mpd`. Les Stories et la connexion manuelle gardent accès aux vidéos. |
+| `preserve_browser_cache` | Conserve le cache HTTP du profil. Garde cette option active pour éviter de télécharger à nouveau les mêmes ressources. |
+| `stop_idle_downloads` | Après les contrôles et les captures, ouvre une page vide dans l’onglet réutilisé pour interrompre les chargements entre les tâches. |
+| `network_usage_stats` | Affiche dans la console les Mo reçus par la page principale de chaque tâche. Ce compteur fonctionne aussi avec le mode économie désactivé pour faciliter la comparaison. |
+
+Le compteur additionne les octets des réponses réseau terminées. Les transferts interrompus, les autres onglets et le trafic Telegram ne sont pas inclus. Aucun lien ni contenu de requête n’est enregistré par ce compteur.
+
 ### Profils et rotation
 
 Au démarrage, le compagnon relève les pseudos des comptes Instagram connectés sur cet appareil. Il utilise ceux que propose aussi [SMM Kingdom](https://t.me/SmmKingdomTasksBot). Si le distributeur attend déjà un compte, le compagnon reprend à cet écran. Pour associer un profil à un libellé précis du menu, renseigne `distributor_label`. Pour épingler un compte connecté, indique son pseudo dans `SMM_ACCOUNT_USERNAME`.
@@ -203,6 +217,12 @@ La console indique pourquoi un profil est ignoré et donne son numéro dans l’
 Dans **🔐 Authentification**, les comptes connectés apparaissent un par ligne, comme dans **📊 Mon statut**. Touche le bouton d’un compte pour ouvrir son profil Chromium sur cet appareil. Reconnecte-toi si Instagram redirige vers une page de connexion ou de vérification, puis ferme Chromium pour enregistrer la session. Le statut Telegram sera actualisé après ce contrôle.
 
 Pour chaque compte supplémentaire, touche **➕ Ajouter un compte Instagram** dans **🔐 Authentification**. Le compagnon prépare un dossier de session distinct et ajoute le profil à `data/config.json` après la première connexion confirmée. Si la fenêtre se ferme ou expire avant la confirmation, aucun nouveau profil n’est enregistré. Laisse `SMM_ACCOUNT_USERNAME` vide pour utiliser plusieurs profils. Plusieurs comptes mémorisés dans le même profil Chromium ne donnent qu’un seul compte actif au compagnon.
+
+**Appareil simulé en vue mobile**
+
+À la création d’un profil Instagram, le compagnon tire un modèle au hasard et privilégie ceux qui ne sont pas encore attribués. Il conserve le champ `mobile_device` du profil après connexion, changement de pseudo et redémarrage. Les nouveaux profils annoncent Android 17 avec l’un des sept libellés simulés (Xiaomi 18 Pro Max, Vivo X500 Pro Max, Oppo Find X10 Pro Max, Motorola Signature 27, Samsung Galaxy S26 Ultra, Google Pixel 10 Pro XL ou OnePlus 15).
+
+Les anciens profils sans ce champ gardent le Pixel 7 sous Android 13. Pour tous les profils mobiles, la version de Chrome annoncée dans le User-Agent suit le Chromium réellement lancé. Le compagnon ne met pas à jour le navigateur lui-même. En vue bureau, Chromium conserve son identification native.
 
 **Retirer un profil Instagram**
 

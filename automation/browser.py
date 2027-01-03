@@ -5,7 +5,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 
 from .. import automation as runtime
 from ..config.paths import profile_path
-from .chromium import _context_kw, _launch_kw, _window_size
+from .chromium import _apply_mobile_profile, _context_kw, _launch_kw, _mobile_mode, _window_size
 from .profiles import (
     _INSTAGRAM_VIEWER,
     InstagramSessionChallenge,
@@ -39,6 +39,7 @@ class TaskBrowser:
         self._page = None
         self._key = None
         self._verified_key = None
+        self._mobile = False
         self.set_profiles(profiles)
         self._observed = {}
         self.crashed = False
@@ -61,6 +62,8 @@ class TaskBrowser:
             # L'alias du distributeur ne prouve pas l'identité de l'auteur d'un commentaire.
             check = await self._page.context.new_page()
             try:
+                if self._mobile:
+                    await _apply_mobile_profile(check, prof)
                 viewer = await read_instagram_viewer(check)
             finally:
                 await check.close()
@@ -114,6 +117,9 @@ class TaskBrowser:
                     if route_handler is not None:
                         await context.route("**/*", route_handler)
                     page = await context.new_page()
+                self._mobile = _mobile_mode(cfg)
+                if self._mobile:
+                    await _apply_mobile_profile(page, prof)
                 if not headless:
                     await self._stack.enter_async_context(_window_size(page))
                 if prof:

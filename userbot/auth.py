@@ -37,7 +37,7 @@ async def _open_auth_window(prof: dict, *, wait_for_close: bool = False) -> str:
     from playwright.async_api import TimeoutError as PlaywrightTimeout
 
     data_dir = prof.get("user_data_dir") or f"sessions/{prof['domain'].split('.')[0]}"
-    async with _manual_page(runtime.CFG, profile_path(runtime.BASE, data_dir)) as page:
+    async with _manual_page(runtime.CFG, profile_path(runtime.BASE, data_dir), prof) as page:
         if not prof.get("user_data_dir") and prof.get("cookies_file"):
             await automation._load_cookies(page, prof, runtime.BASE)
         try:

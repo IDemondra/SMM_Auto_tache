@@ -9,6 +9,11 @@ from pathlib import Path
 
 from .. import automation as runtime
 
+MOBILE_DEVICES = (
+    "Xiaomi 18 Pro Max", "Vivo X500 Pro Max", "Oppo Find X10 Pro Max", "Motorola Signature 27",
+    "Samsung Galaxy S26 Ultra", "Google Pixel 10 Pro XL", "OnePlus 15",
+)
+
 
 def _chromium_path(cfg: dict) -> str:
     for cand in (
@@ -57,15 +62,23 @@ def _context_kw(cfg: dict, *, headless: bool = True) -> dict:
     native = not headless and _is_termux()
     options = {"no_viewport": True} if native else {}
     if _mobile_mode(cfg):
-        options.update(
-            has_touch=True,
-            user_agent=("Mozilla/5.0 (Linux; Android 13; Pixel 7 Build/TQ3A.230901.001) "
-                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"),
-        )
+        options["has_touch"] = True
         # Playwright interdit is_mobile et device_scale_factor avec no_viewport.
         if not native:
-            options.update(viewport={"width": 390, "height": 844}, is_mobile=True, device_scale_factor=2)
+            light = headless and cfg.get("data_saver") and cfg.get("low_resolution_images", True)
+            options.update(viewport={"width": 390, "height": 844}, is_mobile=True, device_scale_factor=1 if light else 2)
     return options
+
+
+async def _apply_mobile_profile(page, prof: dict | None) -> None:
+    """Utiliser la version du processus déjà ouvert, avant la première navigation."""
+    model = (prof or {}).get("mobile_device")
+    device = f"Android 17; {model}" if model in MOBILE_DEVICES else "Android 13; Pixel 7 Build/TQ3A.230901.001"
+    version = page.context.browser.version
+    agent = (f"Mozilla/5.0 (Linux; {device}) AppleWebKit/537.36 (KHTML, like Gecko) "
+             f"Chrome/{version} Mobile Safari/537.36")
+    session = await page.context.new_cdp_session(page)
+    await session.send("Emulation.setUserAgentOverride", {"userAgent": agent})
 
 
 async def _fit_x11(session, bounds: dict) -> None:
@@ -132,7 +145,7 @@ async def _window_size(page):
 
 
 @asynccontextmanager
-async def _manual_page(cfg: dict, directory: Path):
+async def _manual_page(cfg: dict, directory: Path, prof: dict):
     from playwright.async_api import async_playwright
 
     launch = _launch_kw(cfg, headless=False)
@@ -141,6 +154,8 @@ async def _manual_page(cfg: dict, directory: Path):
             str(directory), **launch, **_context_kw(cfg, headless=False))
         try:
             page = context.pages[0] if context.pages else await context.new_page()
+            if _mobile_mode(cfg):
+                await _apply_mobile_profile(page, prof)
             async with _window_size(page):
                 yield page
         finally:
