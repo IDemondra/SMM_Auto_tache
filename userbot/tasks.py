@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 
 from .. import automation, comments
 from .. import userbot as runtime
@@ -128,7 +129,8 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
     if action == "like":
         # Une vérification réussie à la reprise confirme un Like réel, sans le rejouer.
         like_candidate = 1 if verify_only else streak["count"] + 1
-        task["visit_only_like"] = like_candidate % 2 == 0
+        # Aléatoire : environ une visite seule sur deux, sans alternance fixe.
+        task["visit_only_like"] = not verify_only and random.random() < 0.5
     task["verify_follow"] = verify_follow
     if verify_follow and runtime.RUN_PROGRESS:
         task["check_identity"] = True
