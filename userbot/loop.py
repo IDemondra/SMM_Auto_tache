@@ -174,7 +174,6 @@ async def _automation_loop(controller: int, start_sent: asyncio.Event | None = N
     progress = runtime.RUN_PROGRESS
     if not progress:
         runtime.RUN_BY_ACCOUNT.clear()
-        runtime.LIKE_STREAK.update(account=None, count=0)
     tried = set(progress.tried) if progress else set()
     started = runtime.time.monotonic()
     navigating = False

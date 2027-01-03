@@ -46,6 +46,7 @@ async def fake_execute(task):
         await say("🌐 MOTEUR -> clic Like sur le bouton principal identifié")
         await asyncio.sleep(1.2)
         await say("🌐 MOTEUR -> vérification : bouton devenu « Unlike » ✔")
+        task["action_confirmed"] = True
     elif task["instruction"] == "follow":
         await say("🌐 MOTEUR -> clic Follow exact")
         await asyncio.sleep(1.2)

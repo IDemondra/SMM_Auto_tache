@@ -115,8 +115,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
         story = _instagram_story_username(task["url"])
     verify_follow = task.get("verify_follow", False)
     verify_only = task.get("verify_only", False)
-    visit_only_like = action == "like" and task.get("visit_only_like", False)
-    read_only = visit_only or verify_only or visit_only_like
+    read_only = visit_only or verify_only
     recovering = verify_only or task.get("reopened", False) or task.get("check_identity", False)
     allow_login = not (read_only or verify_follow or recovering or comment_text is not None)
     if verify_only and (not target or action not in ("like", "comment")
@@ -184,7 +183,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                     if action_at is not None:
                         await _wait_for_action(action_at, check_access)
                     task["session_cookies"] = await runtime._session_cookie_names(page, prof)
-                needs_session = (keep or visit_only_like or verify_follow or recovering
+                needs_session = (keep or verify_follow or recovering
                                  or task.get("auth_requested") or comment_text is not None)
                 if needs_session and not task.get("session_cookies"):
                     raise RuntimeError("Connexion non confirmée : vérifie la session du réseau.")
@@ -233,8 +232,6 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         task["verified"] = True
                 elif story:
                     await _view_story(page, story, check_access, viewer=viewer)
-                elif visit_only_like:
-                    await runtime._run_step(page, {"scroll_down": 800})
                 elif not visit_only:
                     for txt in cfg.get("generic_click_texts", []):
                         if instagram:
@@ -256,6 +253,8 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                             check_access()
                         task["action_started"] = True
                         result = await runtime._run_step(page, step)
+                        if action == "like" and result in step.get("expect_any_text", ()):
+                            task["verified"] = True
                         if result in _REQUESTED:
                             task["requested"] = True
                 if instagram:
@@ -270,7 +269,7 @@ async def execute_task(task: dict, *, cfg: dict, base: Path, screenshots: Path,
                         return
                 completed = True
                 if instagram and (story or task.get("comment_confirmed")
-                                  or (action == "like" and target and not visit_only_like)):
+                                  or (action == "like" and target and task.get("verified"))):
                     task["action_confirmed"] = True
             except InstagramSessionChallenge:
                 raise

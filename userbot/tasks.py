@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 import asyncio
-import random
 
 from .. import automation, comments
 from .. import userbot as runtime
 from ..messages import SMM_TASK_TYPES
 from .accounts import pause_instagram
-from .checkpoint import prepare_like_streak
 from .diagnostics import error_kind, profile_name
 from .guards import account_blocked, check_task_allowed, notify_owner
 from .delivery import _button_index, _report_task_completed, _require_access, _send_task_action
@@ -52,8 +50,7 @@ async def execute_task(task: dict) -> None:
             if task.get("action_started"):
                 if task["instruction"] == "follow":
                     task["verify_follow"] = True
-                elif task["instruction"] == "comment" or (
-                        task["instruction"] == "like" and not task.get("visit_only_like")):
+                elif task["instruction"] in ("comment", "like"):
                     task["verify_only"] = True
                 else:
                     raise
@@ -121,16 +118,6 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
         if not single or not comment_text or not _comment_allowed():
             return "failed"
         task.update(comment_text=comment_text, comment_allowed=_comment_allowed)
-    if runtime.RUN_PROGRESS:
-        streak = runtime.RUN_PROGRESS.like_streak
-    else:
-        streak = runtime.LIKE_STREAK
-        prepare_like_streak(streak, action, account)
-    if action == "like":
-        # Une vérification réussie à la reprise confirme un Like réel, sans le rejouer.
-        like_candidate = 1 if verify_only else streak["count"] + 1
-        # Aléatoire : environ une visite seule sur deux, sans alternance fixe.
-        task["visit_only_like"] = not verify_only and random.random() < 0.5
     task["verify_follow"] = verify_follow
     if verify_follow and runtime.RUN_PROGRESS:
         task["check_identity"] = True
@@ -164,6 +151,8 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
     if not reason:
         if task.get("verify_only") and not task.get("verified"):
             reason, kind = "Résultat non confirmé après l’interruption.", "uncertain"
+        elif action == "like" and not task.get("action_confirmed"):
+            reason, kind = "Like non confirmé sur la publication.", "uncertain"
         elif action == "comment" and not task.get("comment_confirmed"):
             reason, kind = "Commentaire non confirmé sur la publication.", "uncertain"
     if reason:
@@ -219,12 +208,10 @@ async def execute_and_validate(msg, url: str, action: str, *, single: bool, acco
                    else "Impossible de choisir le bouton de validation. Cette tâche ne compte pas.")
         await notify(f"⚠️ {message}\n{url}", photo=shot)
         return "failed"
-    if action == "like":
-        streak.update(account=account, count=like_candidate)
     # Le commentaire peut avoir son clavier dans un second message.
     _mark_validated((runtime.DISTRIBUTOR_ID, task_id if task_id is not None else msg.id, url), action, username)
     _count_executed_task(action, username)
-    await _report_task_completed("like_visit" if task.get("visit_only_like") else action)
+    await _report_task_completed(action)
     return "next"
 
 

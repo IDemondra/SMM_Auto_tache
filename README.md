@@ -263,11 +263,7 @@ Le compagnon regroupe les réussites dans le bilan final. Il affiche le total de
 
 Pour **Like**, **Story** et **Commentaire**, si le navigateur se ferme après confirmation de l’action, le compagnon signale l’incident et envoie **Completed**. Si le contenu a disparu, si Instagram redirige vers une autre publication ou si l’action reste incertaine, il signale le problème et choisit **Skip**. Une tâche ignorée ne compte pas dans l’objectif.
 
-Pour chaque nouvelle tâche **Like**, dès la première, le compagnon tire au sort un Like réel (50 %) ou une visite sans clic avec un seul défilement de 800 px (50 %). Chaque tirage est indépendant du précédent, même après un changement de compte ou une autre action. Plusieurs résultats identiques peuvent se suivre.
-
-À la reprise, la vérification d’un Like interrompu se fait sans nouveau tirage ni nouveau clic. La tâche Like suivante a de nouveau une chance sur deux d’être une visite sans clic.
-
-Quand la tâche aboutit, le compagnon envoie **Completed** dans les deux cas. La console distingue le Like de la visite. Le total des tâches **Like** inclut donc les visites sans clic.
+Pour chaque tâche **Like**, le compagnon vérifie que le bouton de la publication indique **Aimé** ou **Unlike** avant d’envoyer **Completed**. Une fois la validation envoyée, il compte le Like et affiche **❤️ Like effectué avec succès** dans la console. Après une interruption pendant le clic, il vérifie le bouton sans cliquer de nouveau.
 
 Si Instagram demande une reconnexion ou une vérification, le compagnon suspend le profil concerné. Vérifie le compte dans **🔐 Authentification** avant de réessayer.
 

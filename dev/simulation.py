@@ -14,6 +14,11 @@ from smm import userbot as smm
 from smm.config import configure_console
 
 
+def simulate_like(task):
+    if task["instruction"] == "like":
+        task["action_confirmed"] = True
+
+
 class FakeMsg:
     def __init__(self, mid, text, buttons=None, out=False):
         self.id = mid
@@ -98,6 +103,7 @@ async def simulate():
         reports.append((text, photo))
 
     async def fake_execute(task):
+        simulate_like(task)
         task["screenshot"] = "preuve.png"
         executed.append(task)
 
